@@ -11,12 +11,16 @@ android {
         applicationId = "com.takasay.tunnel"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2.0-stage3a"
+        versionCode = 4
+        versionName = "1.3.0-stage3b"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
@@ -51,6 +55,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "/META-INF/INDEX.LIST"
@@ -74,4 +81,5 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("com.github.mwiede:jsch:0.2.18")
+    implementation(files("libs/hev-socks5-tunnel.aar"))
 }

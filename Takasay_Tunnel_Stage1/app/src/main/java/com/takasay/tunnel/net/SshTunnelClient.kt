@@ -47,7 +47,7 @@ class SshTunnelClient(
                 socksServer = socks
 
                 onLog("SSH authenticated! Server: ${s.serverVersion}")
-                onLog("Stage 3A active: SOCKS5 ready at 127.0.0.1:$SOCKS_PORT (tun2socks in Stage 3B).")
+                onLog("SOCKS5 ready at 127.0.0.1:$SOCKS_PORT — starting tun2socks...")
                 onStateChanged(true)
             } catch (e: Exception) {
                 if (!cancelled.get()) {

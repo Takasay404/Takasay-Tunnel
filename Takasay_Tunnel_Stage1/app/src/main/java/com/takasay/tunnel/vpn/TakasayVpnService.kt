@@ -3,29 +3,162 @@ package com.takasay.tunnel.vpn
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import com.takasay.tunnel.MainActivity
+import hev.htproxy.TProxyService
+import java.net.Socket
 
 /**
- * VpnService skeleton ready for Stage 3B native tun2socks (hev-socks5-tunnel arm64-v8a).
+ * Full system-wide VPN service bridging tun0 to local SOCKS5 (127.0.0.1:10808)
+ * via native hev-socks5-tunnel.
  */
 class TakasayVpnService : VpnService() {
 
+    private var vpnInterface: ParcelFileDescriptor? = null
+
+    @Volatile
+    private var running = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopVpn(notifyListener = true)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_START, null -> {
+                val socksPort = intent?.getIntExtra(EXTRA_SOCKS_PORT, 10808) ?: 10808
+                startForegroundWithNotification(socksPort)
+                startVpn(socksPort)
+            }
         }
-        ensureChannel()
-        val notification = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Takasay Tunnel")
-            .setContentText("Local SOCKS5 ready (127.0.0.1:10808)")
-            .setSmallIcon(android.R.drawable.stat_sys_warning)
-            .build()
-        startForeground(NOTIFICATION_ID, notification)
         return START_STICKY
+    }
+
+    private fun startVpn(socksPort: Int) {
+        if (running) return
+        instance = this
+
+        val builder = Builder()
+            .setSession("Takasay Tunnel")
+            .setMtu(HevConfigWriter.TUN_MTU)
+            .addAddress(HevConfigWriter.TUN_IPV4, 30)
+            .addRoute("0.0.0.0", 0)
+            .addDnsServer(HevConfigWriter.DNS_VIRTUAL_IP)
+
+        // Extra safeguard against routing loops: exclude self from tun0
+        runCatching { builder.addDisallowedApplication(packageName) }
+
+        val pfd = try {
+            builder.establish()
+        } catch (t: Throwable) {
+            emitLog("VPN establish error: ${t.message ?: t.javaClass.simpleName}")
+            null
+        }
+
+        if (pfd == null) {
+            emitLog("VPN gagal dibuat. Pastikan izin VPN sudah diberikan.")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            instance = null
+            stopSelf()
+            return
+        }
+
+        vpnInterface = pfd
+        running = true
+        isRunning = true
+
+        val configFile = HevConfigWriter.write(
+            context = this,
+            socksHost = "127.0.0.1",
+            socksPort = socksPort
+        )
+
+        Thread({
+            try {
+                emitLog("tun0 aktif -> hev-socks5-tunnel (127.0.0.1:$socksPort)")
+                TProxyService.TProxyStartService(configFile.absolutePath, pfd.fd)
+            } catch (t: Throwable) {
+                Log.e(TAG, "hev-socks5-tunnel error", t)
+                emitLog("tun2socks error: ${t.message ?: t.javaClass.simpleName}")
+            } finally {
+                running = false
+                isRunning = false
+                emitLog("hev-socks5-tunnel berhenti.")
+            }
+        }, "hev-socks5-tunnel").start()
+    }
+
+    private fun stopVpn(notifyListener: Boolean) {
+        if (!running && vpnInterface == null) {
+            isRunning = false
+            instance = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            return
+        }
+        running = false
+        isRunning = false
+
+        runCatching { TProxyService.TProxyStopService() }
+        runCatching { vpnInterface?.close() }
+        vpnInterface = null
+        instance = null
+
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (notifyListener) {
+            onStoppedListener?.invoke()
+        }
+    }
+
+    private fun startForegroundWithNotification(socksPort: Int) {
+        ensureChannel()
+
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, TakasayVpnService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPending = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Takasay Tunnel")
+            .setContentText("VPN aktif (tun0 -> SOCKS5 127.0.0.1:$socksPort)")
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentIntent(openPending)
+            .setOngoing(true)
+            .addAction(0, "Putus", stopPending)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
     }
 
     private fun ensureChannel() {
@@ -40,9 +173,46 @@ class TakasayVpnService : VpnService() {
         }
     }
 
+    override fun onRevoke() {
+        stopVpn(notifyListener = true)
+        stopSelf()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        stopVpn(notifyListener = false)
+        super.onDestroy()
+    }
+
     companion object {
+        const val ACTION_START = "com.takasay.tunnel.ACTION_START"
         const val ACTION_STOP = "com.takasay.tunnel.ACTION_STOP"
+        const val EXTRA_SOCKS_PORT = "extra_socks_port"
+
         private const val CHANNEL_ID = "takasay_tunnel_vpn"
         private const val NOTIFICATION_ID = 1001
+        private const val TAG = "TakasayVpnService"
+
+        @Volatile
+        private var instance: TakasayVpnService? = null
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var onLogListener: ((String) -> Unit)? = null
+
+        @Volatile
+        var onStoppedListener: (() -> Unit)? = null
+
+        fun protectSocket(socket: Socket): Boolean {
+            return instance?.protect(socket) ?: false
+        }
+
+        private fun emitLog(message: String) {
+            Log.i(TAG, message)
+            onLogListener?.invoke(message)
+        }
     }
 }

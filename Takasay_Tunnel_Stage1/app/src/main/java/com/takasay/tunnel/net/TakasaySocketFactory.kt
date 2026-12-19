@@ -3,18 +3,18 @@ package com.takasay.tunnel.net
 import com.jcraft.jsch.SocketFactory
 import com.takasay.tunnel.model.SshMode
 import com.takasay.tunnel.model.TunnelProfile
+import com.takasay.tunnel.vpn.TakasayVpnService
 import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
-import javax.net.ssl.SNIHostName
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.SSLSocketFactory
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
@@ -27,23 +27,19 @@ class TakasaySocketFactory(
         return when (profile.sshMode) {
             SshMode.DIRECT -> {
                 onLog("Socket mode: Direct -> $host:$port")
-                Socket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) }
+                openProtectedSocket(host, port)
             }
 
             SshMode.DIRECT_SNI -> {
                 val sniHost = profile.sni.ifBlank { host }
                 onLog("Socket mode: Direct+SNI -> $host:$port (SNI: $sniHost)")
-                wrapTlsWithSni(
-                    Socket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) },
-                    sniHost,
-                    port
-                )
+                wrapTlsWithSni(openProtectedSocket(host, port), sniHost, port)
             }
 
             SshMode.PROXY -> {
                 val (pHost, pPort) = parseProxy(profile.proxy, host, port)
                 onLog("Socket mode: Proxy -> $pHost:$pPort")
-                val raw = Socket().apply { connect(InetSocketAddress(pHost, pPort), CONNECT_TIMEOUT_MS) }
+                val raw = openProtectedSocket(pHost, pPort)
                 sendPayloadAndPeek(raw, host, port)
                 raw
             }
@@ -52,7 +48,7 @@ class TakasaySocketFactory(
                 val (pHost, pPort) = parseProxy(profile.proxy, host, port)
                 val sniHost = profile.sni.ifBlank { pHost }
                 onLog("Socket mode: Proxy+SNI -> $pHost:$pPort (SNI: $sniHost)")
-                val raw = Socket().apply { connect(InetSocketAddress(pHost, pPort), CONNECT_TIMEOUT_MS) }
+                val raw = openProtectedSocket(pHost, pPort)
                 val tls = wrapTlsWithSni(raw, sniHost, pPort)
                 sendPayloadAndPeek(tls, host, port)
                 tls
@@ -60,26 +56,33 @@ class TakasaySocketFactory(
         }
     }
 
+    private fun openProtectedSocket(host: String, port: Int): Socket {
+        val socket = Socket()
+        TakasayVpnService.protectSocket(socket)
+        socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+        return socket
+    }
+
     private fun wrapTlsWithSni(base: Socket, sniHost: String, port: Int): Socket {
-    val trustAll = arrayOf<TrustManager>(
-        object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-        }
-    )
-    val sslContext = SSLContext.getInstance("TLS")
-    sslContext.init(null, trustAll, SecureRandom())
-    val factory = sslContext.socketFactory
-    val ssl = factory.createSocket(base, sniHost, port, true) as SSLSocket
-    val params = ssl.sslParameters
-    params.serverNames = listOf(SNIHostName(sniHost))
-    ssl.sslParameters = params
-    ssl.soTimeout = CONNECT_TIMEOUT_MS
-    ssl.startHandshake()
-    ssl.soTimeout = 0
-    onLog("TLS handshake OK (${ssl.session.protocol})")
-    return ssl
+        val trustAll = arrayOf<TrustManager>(
+            object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+        )
+        val sslContext = SSLContext.getInstance("TLS")
+        sslContext.init(null, trustAll, SecureRandom())
+        val factory = sslContext.socketFactory
+        val ssl = factory.createSocket(base, sniHost, port, true) as SSLSocket
+        val params = ssl.sslParameters
+        params.serverNames = listOf(SNIHostName(sniHost))
+        ssl.sslParameters = params
+        ssl.soTimeout = CONNECT_TIMEOUT_MS
+        ssl.startHandshake()
+        ssl.soTimeout = 0
+        onLog("TLS handshake OK (${ssl.session.protocol})")
+        return ssl
     }
 
     private fun sendPayloadAndPeek(socket: Socket, targetHost: String, targetPort: Int) {

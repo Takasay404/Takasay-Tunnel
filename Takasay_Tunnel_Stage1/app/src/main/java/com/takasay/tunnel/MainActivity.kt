@@ -1,11 +1,20 @@
 package com.takasay.tunnel
 
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -48,6 +57,7 @@ import com.takasay.tunnel.model.SshMode
 import com.takasay.tunnel.model.TunnelProfile
 import com.takasay.tunnel.model.TunnelProtocol
 import com.takasay.tunnel.net.SshTunnelClient
+import com.takasay.tunnel.vpn.TakasayVpnService
 import com.takasay.tunnel.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -93,9 +103,9 @@ fun TakasayTunnelApp() {
     var logs by remember {
         mutableStateOf(
             listOf(
-                "[${timestamp()}] Takasay Tunnel Stage 3A ready.",
-                "[${timestamp()}] SSH modes: Direct, Direct+SNI, Proxy, Proxy+SNI + Payload",
-                "[${timestamp()}] Local SOCKS5 forwarder: 127.0.0.1:${SshTunnelClient.SOCKS_PORT}"
+                "[${timestamp()}] Takasay Tunnel Stage 3B ready.",
+                "[${timestamp()}] Engine: SSH + Payload -> SOCKS5 (127.0.0.1:${SshTunnelClient.SOCKS_PORT}) -> tun0",
+                "[${timestamp()}] Mendukung paste JSON SSH (host, port, user, pass, proxy, payload)"
             )
         )
     }
@@ -108,6 +118,24 @@ fun TakasayTunnelApp() {
         }
     }
 
+    var pendingProfile by remember { mutableStateOf<TunnelProfile?>(null) }
+
+    fun startVpnService() {
+        val vpnIntent = Intent(context, TakasayVpnService::class.java).apply {
+            action = TakasayVpnService.ACTION_START
+            putExtra(TakasayVpnService.EXTRA_SOCKS_PORT, SshTunnelClient.SOCKS_PORT)
+        }
+        ContextCompat.startForegroundService(context, vpnIntent)
+    }
+
+    fun stopVpnService() {
+        if (!TakasayVpnService.isRunning) return
+        val vpnIntent = Intent(context, TakasayVpnService::class.java).apply {
+            action = TakasayVpnService.ACTION_STOP
+        }
+        context.startService(vpnIntent)
+    }
+
     val sshClient = remember {
         SshTunnelClient(
             onLog = { msg -> appendLog(msg) },
@@ -115,13 +143,69 @@ fun TakasayTunnelApp() {
                 mainHandler.post {
                     isConnecting = false
                     isConnected = connected
+                    if (connected) {
+                        startVpnService()
+                    } else {
+                        stopVpnService()
+                    }
                 }
             }
         )
     }
 
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Notification is optional for VPN operation */ }
+
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val profile = pendingProfile
+        pendingProfile = null
+        if (result.resultCode == Activity.RESULT_OK && profile != null) {
+            isConnecting = true
+            sshClient.connect(profile)
+        } else {
+            appendLog("Izin VPN ditolak.")
+        }
+    }
+
+    fun connectWithVpnPermission(profile: TunnelProfile) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        val prepareIntent = VpnService.prepare(context)
+        if (prepareIntent != null) {
+            pendingProfile = profile
+            vpnPermissionLauncher.launch(prepareIntent)
+        } else {
+            isConnecting = true
+            sshClient.connect(profile)
+        }
+    }
+
     DisposableEffect(Unit) {
-        onDispose { sshClient.disconnect() }
+        TakasayVpnService.onLogListener = { msg -> appendLog(msg) }
+        TakasayVpnService.onStoppedListener = {
+            mainHandler.post {
+                if (isConnected || isConnecting) {
+                    sshClient.disconnect()
+                    isConnecting = false
+                    isConnected = false
+                    appendLog("Session stopped from notification.")
+                }
+            }
+        }
+        onDispose {
+            TakasayVpnService.onLogListener = null
+            TakasayVpnService.onStoppedListener = null
+        }
     }
 
     val selectedProfile = profiles.firstOrNull { it.id == selectedId }
@@ -158,7 +242,7 @@ fun TakasayTunnelApp() {
                             letterSpacing = 1.6.sp
                         )
                         Text(
-                            text = "v1.2.0 · Stage 3A SSH+SOCKS5",
+                            text = "v1.3.0 · Stage 3B Full VPN",
                             color = SilverMuted,
                             fontSize = 11.sp
                         )
@@ -240,13 +324,13 @@ fun TakasayTunnelApp() {
                             appendLog("No profile selected. Tap Import to add a config.")
                             showImportDialog = true
                         } else if (isConnected || isConnecting) {
+                            stopVpnService()
                             sshClient.disconnect()
                             isConnecting = false
                             isConnected = false
                             appendLog("Session stopped.")
                         } else if (selectedProfile.protocol == TunnelProtocol.SSH) {
-                            isConnecting = true
-                            sshClient.connect(selectedProfile)
+                            connectWithVpnPermission(selectedProfile)
                         } else {
                             isConnected = true
                             appendLog("UI preview active for ${selectedProfile.protocol.label} (${selectedProfile.server}:${selectedProfile.port}). sing-box core planned for Stage 4.")
@@ -268,6 +352,7 @@ fun TakasayTunnelApp() {
                         profiles = profiles.filterNot { it.id == profile.id }
                         store.saveProfiles(profiles)
                         if (selectedId == profile.id) {
+                            stopVpnService()
                             sshClient.disconnect()
                             selectedId = profiles.firstOrNull()?.id
                             store.saveSelectedId(selectedId)
@@ -319,7 +404,7 @@ private fun HomeScreen(
 ) {
     val badgeText = when {
         isConnecting -> "CONNECTING..."
-        isConnected && selectedProfile?.protocol == TunnelProtocol.SSH -> "SOCKS5 127.0.0.1:${SshTunnelClient.SOCKS_PORT}"
+        isConnected && selectedProfile?.protocol == TunnelProtocol.SSH -> "VPN ACTIVE · SOCKS5 ${SshTunnelClient.SOCKS_PORT}"
         isConnected -> "CONNECTED"
         else -> "DISCONNECTED"
     }
@@ -383,7 +468,7 @@ private fun HomeScreen(
             }
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Stage 3A: SSH Modes + Payload + Local SOCKS5",
+                text = "Stage 3B: SSH + Payload + hev-socks5-tunnel VPN",
                 color = SilverSubtle,
                 fontSize = 11.sp
             )
