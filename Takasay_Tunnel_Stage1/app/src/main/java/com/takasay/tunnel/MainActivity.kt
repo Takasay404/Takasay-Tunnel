@@ -1,6 +1,8 @@
 package com.takasay.tunnel
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -9,11 +11,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -33,12 +38,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.takasay.tunnel.data.ProfileStore
 import com.takasay.tunnel.model.ConfigParser
+import com.takasay.tunnel.model.SshMode
 import com.takasay.tunnel.model.TunnelProfile
+import com.takasay.tunnel.model.TunnelProtocol
+import com.takasay.tunnel.net.SshTunnelClient
 import com.takasay.tunnel.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -79,21 +88,51 @@ fun TakasayTunnelApp() {
     var profiles by remember { mutableStateOf(store.loadProfiles()) }
     var selectedId by remember { mutableStateOf(store.loadSelectedId() ?: profiles.firstOrNull()?.id) }
     var isConnected by remember { mutableStateOf(false) }
+    var isConnecting by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
     var logs by remember {
         mutableStateOf(
             listOf(
-                "[${timestamp()}] Takasay Tunnel Stage 1 ready.",
-                "[${timestamp()}] Supported: vless://, vmess://, trojan://, ss://, JSON",
-                "[${timestamp()}] Note: Core VPN engine (Xray/Sing-box) scheduled for Stage 2."
+                "[${timestamp()}] Takasay Tunnel Stage 3A ready.",
+                "[${timestamp()}] SSH modes: Direct, Direct+SNI, Proxy, Proxy+SNI + Payload",
+                "[${timestamp()}] Local SOCKS5 forwarder: 127.0.0.1:${SshTunnelClient.SOCKS_PORT}"
             )
         )
     }
 
-    val selectedProfile = profiles.firstOrNull { it.id == selectedId }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     fun appendLog(message: String) {
-        logs = (logs + "[${timestamp()}] $message").takeLast(120)
+        mainHandler.post {
+            logs = (logs + "[${timestamp()}] $message").takeLast(180)
+        }
+    }
+
+    val sshClient = remember {
+        SshTunnelClient(
+            onLog = { msg -> appendLog(msg) },
+            onStateChanged = { connected ->
+                mainHandler.post {
+                    isConnecting = false
+                    isConnected = connected
+                }
+            }
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { sshClient.disconnect() }
+    }
+
+    val selectedProfile = profiles.firstOrNull { it.id == selectedId }
+
+    fun saveAndSelect(profile: TunnelProfile) {
+        profiles = listOf(profile) + profiles
+        selectedId = profile.id
+        store.saveProfiles(profiles)
+        store.saveSelectedId(profile.id)
+        val extra = if (profile.protocol == TunnelProtocol.SSH) " [${profile.sshMode.label}]" else ""
+        appendLog("Added ${profile.protocol.label}$extra: ${profile.name}")
     }
 
     Scaffold(
@@ -119,7 +158,7 @@ fun TakasayTunnelApp() {
                             letterSpacing = 1.6.sp
                         )
                         Text(
-                            text = "v1.0.0 · Stage 1 UI",
+                            text = "v1.2.0 · Stage 3A SSH+SOCKS5",
                             color = SilverMuted,
                             fontSize = 11.sp
                         )
@@ -195,17 +234,22 @@ fun TakasayTunnelApp() {
                 Tab.HOME -> HomeScreen(
                     selectedProfile = selectedProfile,
                     isConnected = isConnected,
+                    isConnecting = isConnecting,
                     onToggleConnect = {
                         if (selectedProfile == null) {
                             appendLog("No profile selected. Tap Import to add a config.")
                             showImportDialog = true
+                        } else if (isConnected || isConnecting) {
+                            sshClient.disconnect()
+                            isConnecting = false
+                            isConnected = false
+                            appendLog("Session stopped.")
+                        } else if (selectedProfile.protocol == TunnelProtocol.SSH) {
+                            isConnecting = true
+                            sshClient.connect(selectedProfile)
                         } else {
-                            isConnected = !isConnected
-                            if (isConnected) {
-                                appendLog("UI preview CONNECTED -> ${selectedProfile.protocol.label} (${selectedProfile.server}:${selectedProfile.port})")
-                            } else {
-                                appendLog("Session stopped.")
-                            }
+                            isConnected = true
+                            appendLog("UI preview active for ${selectedProfile.protocol.label} (${selectedProfile.server}:${selectedProfile.port}). sing-box core planned for Stage 4.")
                         }
                     },
                     onOpenProfiles = { activeTab = Tab.PROFILES },
@@ -224,9 +268,11 @@ fun TakasayTunnelApp() {
                         profiles = profiles.filterNot { it.id == profile.id }
                         store.saveProfiles(profiles)
                         if (selectedId == profile.id) {
+                            sshClient.disconnect()
                             selectedId = profiles.firstOrNull()?.id
                             store.saveSelectedId(selectedId)
                             isConnected = false
+                            isConnecting = false
                         }
                         appendLog("Removed profile: ${profile.name}")
                     },
@@ -244,19 +290,19 @@ fun TakasayTunnelApp() {
     if (showImportDialog) {
         ImportConfigDialog(
             onDismiss = { showImportDialog = false },
-            onImport = { raw ->
+            onImportRaw = { raw ->
                 val result = ConfigParser.parse(raw)
                 result.onSuccess { profile ->
-                    profiles = listOf(profile) + profiles
-                    selectedId = profile.id
-                    store.saveProfiles(profiles)
-                    store.saveSelectedId(profile.id)
-                    appendLog("Imported ${profile.protocol.label}: ${profile.name}")
+                    saveAndSelect(profile)
                     showImportDialog = false
                 }.onFailure { err ->
                     appendLog("Import error: ${err.message}")
                 }
                 result.exceptionOrNull()?.message
+            },
+            onCreateManualSsh = { profile ->
+                saveAndSelect(profile)
+                showImportDialog = false
             }
         )
     }
@@ -266,10 +312,18 @@ fun TakasayTunnelApp() {
 private fun HomeScreen(
     selectedProfile: TunnelProfile?,
     isConnected: Boolean,
+    isConnecting: Boolean,
     onToggleConnect: () -> Unit,
     onOpenProfiles: () -> Unit,
     recentLogs: List<String>
 ) {
+    val badgeText = when {
+        isConnecting -> "CONNECTING..."
+        isConnected && selectedProfile?.protocol == TunnelProtocol.SSH -> "SOCKS5 127.0.0.1:${SshTunnelClient.SOCKS_PORT}"
+        isConnected -> "CONNECTED"
+        else -> "DISCONNECTED"
+    }
+
     Column(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -284,11 +338,11 @@ private fun HomeScreen(
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = if (isConnected) PureWhite else SurfaceCard,
-                border = BorderStroke(1.dp, if (isConnected) PureWhite else BorderSilver)
+                border = BorderStroke(1.dp, if (isConnected || isConnecting) PureWhite else BorderSilver)
             ) {
                 Text(
-                    text = if (isConnected) "PREVIEW ACTIVE" else "DISCONNECTED",
-                    color = if (isConnected) AmoledBlack else SilverMuted,
+                    text = badgeText,
+                    color = if (isConnected) AmoledBlack else if (isConnecting) PureWhite else SilverMuted,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 1.2.sp,
@@ -303,8 +357,8 @@ private fun HomeScreen(
                     .clip(CircleShape)
                     .background(if (isConnected) PureWhite else SurfaceCard)
                     .border(
-                        width = if (isConnected) 2.dp else 1.5.dp,
-                        color = if (isConnected) PureWhite else SilverMuted,
+                        width = if (isConnected || isConnecting) 2.dp else 1.5.dp,
+                        color = if (isConnected || isConnecting) PureWhite else SilverMuted,
                         shape = CircleShape
                     )
                     .clickable(onClick = onToggleConnect),
@@ -319,7 +373,7 @@ private fun HomeScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = if (isConnected) "STOP" else "START",
+                        text = if (isConnected || isConnecting) "STOP" else "START",
                         color = if (isConnected) AmoledBlack else PureWhite,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
@@ -329,7 +383,7 @@ private fun HomeScreen(
             }
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Stage 1: UI + Config Parser (VPN core in Stage 2)",
+                text = "Stage 3A: SSH Modes + Payload + Local SOCKS5",
                 color = SilverSubtle,
                 fontSize = 11.sp
             )
@@ -371,8 +425,12 @@ private fun HomeScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = selectedProfile?.let { "${it.server}:${it.port}" }
-                                ?: "Tap Import untuk tambah vless/vmess/trojan/ss/JSON",
+                            text = selectedProfile?.let {
+                                if (it.protocol == TunnelProtocol.SSH && it.username.isNotBlank())
+                                    "${it.username}@${it.server}:${it.port}"
+                                else
+                                    "${it.server}:${it.port}"
+                            } ?: "Tap Import untuk tambah SSH atau V2Ray config",
                             color = SilverMuted,
                             fontSize = 12.sp,
                             maxLines = 1,
@@ -381,18 +439,27 @@ private fun HomeScreen(
                     }
                     if (selectedProfile != null) {
                         Spacer(Modifier.width(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = AmoledBlack,
-                            border = BorderStroke(1.dp, BorderSilver)
-                        ) {
-                            Text(
-                                text = selectedProfile.protocol.label,
-                                color = PureWhite,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = AmoledBlack,
+                                border = BorderStroke(1.dp, BorderSilver)
+                            ) {
+                                Text(
+                                    text = selectedProfile.protocol.label,
+                                    color = PureWhite,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            if (selectedProfile.protocol == TunnelProtocol.SSH) {
+                                Text(
+                                    text = selectedProfile.sshMode.label,
+                                    color = SilverMuted,
+                                    fontSize = 10.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -444,14 +511,14 @@ private fun ProfilesScreen(
         ) {
             Text("Belum ada profil config", color = PureWhite, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))
-            Text("Mendukung vless://, vmess://, trojan://, ss://, JSON", color = SilverMuted, fontSize = 12.sp)
+            Text("Mendukung host:port@user:pass, SSH, VLESS, VMess, Trojan, SS, JSON", color = SilverMuted, fontSize = 12.sp)
             Spacer(Modifier.height(16.dp))
             Button(
                 onClick = onImportClick,
                 colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = AmoledBlack),
                 shape = RoundedCornerShape(10.dp)
             ) {
-                Text("Import Config")
+                Text("Import / Tambah SSH")
             }
         }
     } else {
@@ -488,6 +555,17 @@ private fun ProfilesScreen(
                                         )
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
+                                if (profile.protocol == TunnelProtocol.SSH) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = profile.sshMode.label,
+                                        color = SilverMuted,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .border(1.dp, BorderSilver, RoundedCornerShape(4.dp))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = profile.name,
@@ -500,7 +578,10 @@ private fun ProfilesScreen(
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "${profile.server}:${profile.port}",
+                                text = if (profile.protocol == TunnelProtocol.SSH && profile.username.isNotBlank())
+                                    "${profile.username}@${profile.server}:${profile.port}"
+                                else
+                                    "${profile.server}:${profile.port}",
                                 color = SilverMuted,
                                 fontSize = 12.sp,
                                 fontFamily = FontFamily.Monospace
@@ -567,40 +648,113 @@ private fun LogsScreen(
 @Composable
 private fun ImportConfigDialog(
     onDismiss: () -> Unit,
-    onImport: (String) -> String?
+    onImportRaw: (String) -> String?,
+    onCreateManualSsh: (TunnelProfile) -> Unit
 ) {
-    var text by remember { mutableStateOf("") }
+    var mode by remember { mutableStateOf(0) }
+    var rawText by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var host by remember { mutableStateOf("") }
+    var port by remember { mutableStateOf("443") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var sni by remember { mutableStateOf("") }
+    var proxy by remember { mutableStateOf("") }
+    var payload by remember { mutableStateOf("") }
+    var sshMode by remember { mutableStateOf(SshMode.DIRECT_SNI) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = PureWhite,
+        unfocusedBorderColor = BorderSilver,
+        focusedTextColor = PureWhite,
+        unfocusedTextColor = PureWhite
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceCard,
-        title = { Text("Import Config", color = PureWhite, fontWeight = FontWeight.SemiBold) },
-        text = {
+        title = {
             Column {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = {
-                        text = it
-                        errorMsg = null
-                    },
-                    placeholder = {
-                        Text(
-                            "Paste vless://, vmess://, trojan://, ss://, atau JSON...",
-                            color = SilverSubtle,
-                            fontSize = 12.sp
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 120.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = PureWhite,
-                        unfocusedBorderColor = BorderSilver,
-                        focusedTextColor = PureWhite,
-                        unfocusedTextColor = PureWhite
+                Text("Tambah Config", color = PureWhite, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = mode == 0,
+                        onClick = { mode = 0; errorMsg = null },
+                        label = { Text("Paste URI / JSON", fontSize = 11.sp) }
                     )
-                )
+                    FilterChip(
+                        selected = mode == 1,
+                        onClick = { mode = 1; errorMsg = null },
+                        label = { Text("Manual SSH", fontSize = 11.sp) }
+                    )
+                }
+            }
+        },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                if (mode == 0) {
+                    OutlinedTextField(
+                        value = rawText,
+                        onValueChange = { rawText = it; errorMsg = null },
+                        placeholder = {
+                            Text(
+                                "host:port@user:pass, ssh://, vless://, vmess://, trojan://, ss://, atau JSON...",
+                                color = SilverSubtle,
+                                fontSize = 12.sp
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp),
+                        colors = fieldColors
+                    )
+                } else {
+                    Text("Mode Koneksi", color = SilverMuted, fontSize = 11.sp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SshMode.entries.forEach { m ->
+                            FilterChip(
+                                selected = sshMode == m,
+                                onClick = { sshMode = m },
+                                label = { Text(m.label, fontSize = 10.sp) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nama Profil") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(value = host, onValueChange = { host = it; errorMsg = null }, label = { Text("Host / Server") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(value = port, onValueChange = { port = it }, label = { Text("Port (443 / 80 / 22)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(value = username, onValueChange = { username = it; errorMsg = null }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = fieldColors
+                    )
+                    if (sshMode == SshMode.DIRECT_SNI || sshMode == SshMode.PROXY_SNI) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(value = sni, onValueChange = { sni = it }, label = { Text("SNI (kosong = pakai host)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                    }
+                    if (sshMode == SshMode.PROXY || sshMode == SshMode.PROXY_SNI) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(value = proxy, onValueChange = { proxy = it }, label = { Text("Proxy host:port") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(value = payload, onValueChange = { payload = it }, label = { Text("Payload ([crlf], [host], [split])") }, modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp), colors = fieldColors)
+                    }
+                }
                 if (errorMsg != null) {
                     Spacer(Modifier.height(6.dp))
                     Text(errorMsg!!, color = Color(0xFFFF8A80), fontSize = 12.sp)
@@ -609,10 +763,38 @@ private fun ImportConfigDialog(
         },
         confirmButton = {
             Button(
-                onClick = { errorMsg = onImport(text) },
+                onClick = {
+                    if (mode == 0) {
+                        errorMsg = onImportRaw(rawText)
+                    } else {
+                        val h = host.trim()
+                        val u = username.trim()
+                        val p = port.trim().toIntOrNull() ?: 443
+                        if (h.isEmpty() || u.isEmpty()) {
+                            errorMsg = "Host dan Username wajib diisi."
+                        } else {
+                            onCreateManualSsh(
+                                TunnelProfile(
+                                    name = name.trim().ifBlank { "$h:$p" },
+                                    protocol = TunnelProtocol.SSH,
+                                    server = h,
+                                    port = p,
+                                    rawConfig = "$h:$p@$u:$password",
+                                    username = u,
+                                    password = password,
+                                    sni = sni.trim(),
+                                    proxy = proxy.trim(),
+                                    payload = payload.trim(),
+                                    useTls = sshMode == SshMode.DIRECT_SNI || sshMode == SshMode.PROXY_SNI,
+                                    sshMode = sshMode
+                                )
+                            )
+                        }
+                    }
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = AmoledBlack)
             ) {
-                Text("Import")
+                Text("Simpan")
             }
         },
         dismissButton = {

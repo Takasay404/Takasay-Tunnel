@@ -11,8 +11,8 @@ android {
         applicationId = "com.takasay.tunnel"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0-stage1"
+        versionCode = 3
+        versionName = "1.2.0-stage3a"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -53,6 +53,8 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/INDEX.LIST"
+            excludes += "/META-INF/DEPENDENCIES"
         }
     }
 }
@@ -70,4 +72,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+
+    implementation("com.github.mwiede:jsch:0.2.18")
 }

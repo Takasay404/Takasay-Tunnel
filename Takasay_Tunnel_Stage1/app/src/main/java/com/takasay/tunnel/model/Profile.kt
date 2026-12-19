@@ -6,11 +6,19 @@ import org.json.JSONObject
 import java.util.UUID
 
 enum class TunnelProtocol(val label: String) {
+    SSH("SSH"),
     VLESS("VLESS"),
     VMESS("VMESS"),
     TROJAN("TROJAN"),
     SHADOWSOCKS("SS"),
     JSON("JSON")
+}
+
+enum class SshMode(val label: String) {
+    DIRECT("Direct"),
+    DIRECT_SNI("Direct+SNI"),
+    PROXY("Proxy"),
+    PROXY_SNI("Proxy+SNI")
 }
 
 data class TunnelProfile(
@@ -19,10 +27,19 @@ data class TunnelProfile(
     val protocol: TunnelProtocol,
     val server: String,
     val port: Int,
-    val rawConfig: String
+    val rawConfig: String,
+    val username: String = "",
+    val password: String = "",
+    val sni: String = "",
+    val proxy: String = "",
+    val payload: String = "",
+    val useTls: Boolean = false,
+    val sshMode: SshMode = SshMode.DIRECT
 )
 
 object ConfigParser {
+    private val SSH_SHORT_REGEX = Regex("^([^@\s:]+):(\d+)@([^:\s]+):([^\s]+)$")
+
     fun parse(input: String): Result<TunnelProfile> {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) {
@@ -31,18 +48,93 @@ object ConfigParser {
 
         return try {
             when {
+                trimmed.startsWith("ssh://", ignoreCase = true) -> parseSshUri(trimmed)
+                SSH_SHORT_REGEX.matches(trimmed) -> parseSshShort(trimmed)
                 trimmed.startsWith("vless://", ignoreCase = true) -> parseUri(trimmed, TunnelProtocol.VLESS)
                 trimmed.startsWith("trojan://", ignoreCase = true) -> parseUri(trimmed, TunnelProtocol.TROJAN)
                 trimmed.startsWith("vmess://", ignoreCase = true) -> parseVmess(trimmed)
                 trimmed.startsWith("ss://", ignoreCase = true) -> parseShadowsocks(trimmed)
                 trimmed.startsWith("{") -> parseJson(trimmed)
                 else -> Result.failure(
-                    IllegalArgumentException("Format belum didukung. Gunakan vless://, vmess://, trojan://, ss://, atau JSON.")
+                    IllegalArgumentException(
+                        "Format belum didukung. Gunakan host:port@user:pass, ssh://, vless://, vmess://, trojan://, ss://, atau JSON."
+                    )
                 )
             }
         } catch (e: Exception) {
             Result.failure(IllegalArgumentException("Gagal membaca config: ${e.message ?: "format tidak valid"}"))
         }
+    }
+
+    private fun inferSshMode(port: Int, proxy: String, sni: String): SshMode = when {
+        proxy.isNotBlank() && (port == 443 || sni.isNotBlank()) -> SshMode.PROXY_SNI
+        proxy.isNotBlank() -> SshMode.PROXY
+        port == 443 || sni.isNotBlank() -> SshMode.DIRECT_SNI
+        else -> SshMode.DIRECT
+    }
+
+    private fun parseSshShort(
+        raw: String,
+        customName: String = "",
+        proxy: String = "",
+        payload: String = "",
+        sniOverride: String = ""
+    ): Result<TunnelProfile> {
+        val match = SSH_SHORT_REGEX.matchEntire(raw)
+            ?: return Result.failure(IllegalArgumentException("Format SSH harus host:port@username:password"))
+        val host = match.groupValues[1]
+        val port = match.groupValues[2].toIntOrNull() ?: 443
+        val user = match.groupValues[3]
+        val pass = match.groupValues[4]
+        val useTls = port == 443
+        val sni = sniOverride.ifBlank { if (useTls) host else "" }
+        val mode = inferSshMode(port, proxy, sni)
+        return Result.success(
+            TunnelProfile(
+                name = customName.ifBlank { "$host:$port" },
+                protocol = TunnelProtocol.SSH,
+                server = host,
+                port = port,
+                rawConfig = raw,
+                username = user,
+                password = pass,
+                sni = sni,
+                proxy = proxy,
+                payload = payload,
+                useTls = mode == SshMode.DIRECT_SNI || mode == SshMode.PROXY_SNI,
+                sshMode = mode
+            )
+        )
+    }
+
+    private fun parseSshUri(raw: String): Result<TunnelProfile> {
+        val uri = Uri.parse(raw)
+        val host = uri.host ?: return Result.failure(IllegalArgumentException("Host SSH tidak ditemukan."))
+        val port = if (uri.port > 0) uri.port else 22
+        val userInfo = uri.userInfo ?: ""
+        val user = userInfo.substringBefore(':')
+        val pass = userInfo.substringAfter(':', "")
+        val remark = uri.fragment?.takeIf { it.isNotBlank() }?.let { Uri.decode(it) } ?: "$host:$port"
+        val proxy = uri.getQueryParameter("proxy") ?: ""
+        val sni = uri.getQueryParameter("sni") ?: if (port == 443) host else ""
+        val payload = uri.getQueryParameter("payload") ?: ""
+        val mode = inferSshMode(port, proxy, sni)
+        return Result.success(
+            TunnelProfile(
+                name = remark,
+                protocol = TunnelProtocol.SSH,
+                server = host,
+                port = port,
+                rawConfig = raw,
+                username = user,
+                password = pass,
+                sni = sni,
+                proxy = proxy,
+                payload = payload,
+                useTls = mode == SshMode.DIRECT_SNI || mode == SshMode.PROXY_SNI,
+                sshMode = mode
+            )
+        )
     }
 
     private fun parseUri(raw: String, protocol: TunnelProtocol): Result<TunnelProfile> {
@@ -107,6 +199,20 @@ object ConfigParser {
 
     private fun parseJson(raw: String): Result<TunnelProfile> {
         val json = JSONObject(raw)
+
+        val cfg = json.optJSONObject("config")
+        if (cfg != null) {
+            val sshField = cfg.optString("sshField", "").trim()
+            if (sshField.isNotEmpty()) {
+                return parseSshShort(
+                    raw = sshField,
+                    customName = cfg.optString("name", "").trim(),
+                    proxy = cfg.optString("proxy", "").trim(),
+                    payload = cfg.optString("payload", "").trim()
+                )
+            }
+        }
+
         val remark = json.optString("remarks", json.optString("name", "Custom JSON Config"))
         val outbounds = json.optJSONArray("outbounds")
         var server = "json-config"

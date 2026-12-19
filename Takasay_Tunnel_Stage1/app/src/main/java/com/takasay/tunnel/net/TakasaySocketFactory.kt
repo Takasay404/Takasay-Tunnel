@@ -1,0 +1,107 @@
+package com.takasay.tunnel.net
+
+import com.jcraft.jsch.SocketFactory
+import com.takasay.tunnel.model.SshMode
+import com.takasay.tunnel.model.TunnelProfile
+import java.io.BufferedReader
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
+class TakasaySocketFactory(
+    private val profile: TunnelProfile,
+    private val onLog: (String) -> Unit
+) : SocketFactory {
+
+    override fun createSocket(host: String, port: Int): Socket {
+        return when (profile.sshMode) {
+            SshMode.DIRECT -> {
+                onLog("Socket mode: Direct -> $host:$port")
+                Socket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) }
+            }
+
+            SshMode.DIRECT_SNI -> {
+                val sniHost = profile.sni.ifBlank { host }
+                onLog("Socket mode: Direct+SNI -> $host:$port (SNI: $sniHost)")
+                wrapTlsWithSni(
+                    Socket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) },
+                    sniHost,
+                    port
+                )
+            }
+
+            SshMode.PROXY -> {
+                val (pHost, pPort) = parseProxy(profile.proxy, host, port)
+                onLog("Socket mode: Proxy -> $pHost:$pPort")
+                val raw = Socket().apply { connect(InetSocketAddress(pHost, pPort), CONNECT_TIMEOUT_MS) }
+                sendPayloadAndPeek(raw, host, port)
+                raw
+            }
+
+            SshMode.PROXY_SNI -> {
+                val (pHost, pPort) = parseProxy(profile.proxy, host, port)
+                val sniHost = profile.sni.ifBlank { pHost }
+                onLog("Socket mode: Proxy+SNI -> $pHost:$pPort (SNI: $sniHost)")
+                val raw = Socket().apply { connect(InetSocketAddress(pHost, pPort), CONNECT_TIMEOUT_MS) }
+                val tls = wrapTlsWithSni(raw, sniHost, pPort)
+                sendPayloadAndPeek(tls, host, port)
+                tls
+            }
+        }
+    }
+
+    private fun wrapTlsWithSni(base: Socket, sniHost: String, port: Int): Socket {
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        val ssl = factory.createSocket(base, sniHost, port, true) as SSLSocket
+        val params = ssl.sslParameters
+        params.serverNames = listOf(SNIHostName(sniHost))
+        ssl.sslParameters = params
+        ssl.soTimeout = CONNECT_TIMEOUT_MS
+        ssl.startHandshake()
+        ssl.soTimeout = 0
+        onLog("TLS handshake OK (${ssl.session.protocol})")
+        return ssl
+    }
+
+    private fun sendPayloadAndPeek(socket: Socket, targetHost: String, targetPort: Int) {
+        val segments = PayloadEngine.renderSegments(profile.payload, targetHost, targetPort)
+        val out = socket.getOutputStream()
+        segments.forEachIndexed { idx, seg ->
+            out.write(seg.toByteArray(Charsets.ISO_8859_1))
+            out.flush()
+            onLog("Payload segment #${idx + 1} sent (${seg.length} bytes)")
+        }
+        socket.soTimeout = 5000
+        try {
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
+            val statusLine = reader.readLine()
+            if (!statusLine.isNullOrBlank()) {
+                onLog("Proxy response: $statusLine")
+            }
+        } catch (_: Exception) {
+            onLog("No immediate HTTP status line (continuing SSH stream)")
+        } finally {
+            socket.soTimeout = 0
+        }
+    }
+
+    private fun parseProxy(proxyField: String, fallbackHost: String, fallbackPort: Int): Pair<String, Int> {
+        val clean = proxyField.trim()
+        if (clean.isEmpty()) return fallbackHost to fallbackPort
+        val host = clean.substringBefore(':').ifBlank { fallbackHost }
+        val port = clean.substringAfter(':', "").toIntOrNull() ?: fallbackPort
+        return host to port
+    }
+
+    override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
+    override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
+
+    companion object {
+        private const val CONNECT_TIMEOUT_MS = 12000
+    }
+}

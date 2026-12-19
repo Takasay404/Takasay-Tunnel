@@ -1,6 +1,7 @@
 package com.takasay.tunnel.data
 
 import android.content.Context
+import com.takasay.tunnel.model.SshMode
 import com.takasay.tunnel.model.TunnelProfile
 import com.takasay.tunnel.model.TunnelProtocol
 import org.json.JSONArray
@@ -19,6 +20,9 @@ class ProfileStore(context: Context) {
                     val protocol = runCatching {
                         TunnelProtocol.valueOf(obj.getString("protocol"))
                     }.getOrDefault(TunnelProtocol.VLESS)
+                    val mode = runCatching {
+                        SshMode.valueOf(obj.optString("sshMode", SshMode.DIRECT.name))
+                    }.getOrDefault(SshMode.DIRECT)
                     add(
                         TunnelProfile(
                             id = obj.getString("id"),
@@ -26,7 +30,14 @@ class ProfileStore(context: Context) {
                             protocol = protocol,
                             server = obj.getString("server"),
                             port = obj.getInt("port"),
-                            rawConfig = obj.getString("rawConfig")
+                            rawConfig = obj.getString("rawConfig"),
+                            username = obj.optString("username", ""),
+                            password = obj.optString("password", ""),
+                            sni = obj.optString("sni", ""),
+                            proxy = obj.optString("proxy", ""),
+                            payload = obj.optString("payload", ""),
+                            useTls = obj.optBoolean("useTls", false),
+                            sshMode = mode
                         )
                     )
                 }
@@ -46,6 +57,13 @@ class ProfileStore(context: Context) {
                 .put("server", p.server)
                 .put("port", p.port)
                 .put("rawConfig", p.rawConfig)
+                .put("username", p.username)
+                .put("password", p.password)
+                .put("sni", p.sni)
+                .put("proxy", p.proxy)
+                .put("payload", p.payload)
+                .put("useTls", p.useTls)
+                .put("sshMode", p.sshMode.name)
             array.put(obj)
         }
         prefs.edit().putString(KEY_PROFILES, array.toString()).apply()
