@@ -19,10 +19,23 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Cache hev-socks5-tunnel AAR
+        id: cache-hev
+        uses: actions/cache@v4
+        with:
+          path: Takasay_Tunnel_Stage1/app/libs/hev-socks5-tunnel.aar
+          key: hev-socks5-tunnel-aar-v2
+
       - name: Download hev-socks5-tunnel AAR
+        if: steps.cache-hev.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p Takasay_Tunnel_Stage1/app/libs
-          AAR_URL=$(curl -fsSL https://api.github.com/repos/heiher/hev-socks5-tunnel/releases/latest \
+          AAR_URL=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/heiher/hev-socks5-tunnel/releases/latest \
             | python3 -c "import sys, json; assets = json.load(sys.stdin).get('assets', []); print(next((a['browser_download_url'] for a in assets if a['name'].endswith('.aar')), ''))")
           if [ -z "$AAR_URL" ]; then
             echo "ERROR: Could not find .aar asset in heiher/hev-socks5-tunnel latest release."
