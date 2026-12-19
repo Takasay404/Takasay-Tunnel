@@ -38,7 +38,7 @@ data class TunnelProfile(
 )
 
 object ConfigParser {
-    private val SSH_SHORT_REGEX = Regex("^([^@\s:]+):(\d+)@([^:\s]+):([^\s]+)$")
+   private val SSH_SHORT_REGEX = Regex("^([^@\\s:]+):(\\d+)@([^:\\s]+):([^\\s]+)$")
 
     fun parse(input: String): Result<TunnelProfile> {
         val trimmed = input.trim()
