@@ -82,19 +82,27 @@ class TakasayVpnService : VpnService() {
             socksPort = socksPort
         )
 
-        Thread({
-            try {
-                emitLog("tun0 aktif -> hev-socks5-tunnel (127.0.0.1:$socksPort)")
-                TProxyService.TProxyStartService(configFile.absolutePath, pfd.fd)
-            } catch (t: Throwable) {
-                Log.e(TAG, "hev-socks5-tunnel error", t)
-                emitLog("tun2socks error: ${t.message ?: t.javaClass.simpleName}")
-            } finally {
-                running = false
-                isRunning = false
-                emitLog("hev-socks5-tunnel berhenti.")
-            }
-        }, "hev-socks5-tunnel").start()
+        val started = try {
+            emitLog("tun0 aktif -> hev-socks5-tunnel (127.0.0.1:$socksPort, fd=${pfd.fd})")
+            val ok = TProxyService.TProxyStartService(configFile.absolutePath, pfd.fd)
+            val alive = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(ok)
+            emitLog("hev-socks5-tunnel start=$ok, running=$alive")
+            ok
+        } catch (t: Throwable) {
+            Log.e(TAG, "hev-socks5-tunnel error", t)
+            emitLog("tun2socks error: ${t.message ?: t.javaClass.simpleName}")
+            false
+        }
+
+        if (!started) {
+            running = false
+            isRunning = false
+            runCatching { pfd.close() }
+            vpnInterface = null
+            instance = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun stopVpn(notifyListener: Boolean) {
@@ -112,6 +120,7 @@ class TakasayVpnService : VpnService() {
         vpnInterface = null
         instance = null
 
+        emitLog("hev-socks5-tunnel berhenti.")
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (notifyListener) {
             onStoppedListener?.invoke()
