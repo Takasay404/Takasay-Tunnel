@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -17,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +33,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.ListAlt
 import androidx.compose.material.icons.outlined.PowerSettingsNew
@@ -44,13 +48,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.takasay.tunnel.data.ConfigFileManager
 import com.takasay.tunnel.data.ProfileStore
 import com.takasay.tunnel.model.ConfigParser
 import com.takasay.tunnel.model.SshMode
@@ -100,6 +107,8 @@ fun TakasayTunnelApp() {
     var isConnected by remember { mutableStateOf(false) }
     var isConnecting by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
+    var dialogInitialTab by remember { mutableStateOf(0) }
+    var pendingExportProfile by remember { mutableStateOf<TunnelProfile?>(null) }
     var logs by remember {
         mutableStateOf(
             listOf(
@@ -170,6 +179,62 @@ fun TakasayTunnelApp() {
         }
     }
 
+    val importFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            ConfigFileManager.importFromUri(context, uri)
+                .onSuccess { profile ->
+                    profiles = listOf(profile) + profiles
+                    selectedId = profile.id
+                    store.saveProfiles(profiles)
+                    store.saveSelectedId(profile.id)
+                    val extra = if (profile.protocol == TunnelProtocol.SSH) " [${profile.sshMode.label}]" else ""
+                    appendLog("Imported file ${profile.protocol.label}$extra: ${profile.name}")
+                    Toast.makeText(context, "Config diimpor: ${profile.name}", Toast.LENGTH_SHORT).show()
+                    showImportDialog = false
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Gagal membaca file."
+                    appendLog("Import file error: $msg")
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+
+    val exportFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val profile = pendingExportProfile
+        pendingExportProfile = null
+        if (uri != null && profile != null) {
+            ConfigFileManager.exportToUri(context, uri, profile)
+                .onSuccess {
+                    appendLog("Exported config: ${profile.name} (.${ConfigFileManager.FILE_EXTENSION})")
+                    Toast.makeText(context, "Config diekspor: ${ConfigFileManager.suggestedFileName(profile)}", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Gagal menyimpan file."
+                    appendLog("Export error: $msg")
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+
+    fun openImportDialog(initialTab: Int = 0) {
+        dialogInitialTab = initialTab
+        showImportDialog = true
+    }
+
+    fun launchImportFile() {
+        importFileLauncher.launch(arrayOf("*/*"))
+    }
+
+    fun launchExportFile(profile: TunnelProfile) {
+        pendingExportProfile = profile
+        exportFileLauncher.launch(ConfigFileManager.suggestedFileName(profile))
+    }
+
     fun connectWithVpnPermission(profile: TunnelProfile) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -219,8 +284,15 @@ fun TakasayTunnelApp() {
         appendLog("Added ${profile.protocol.label}$extra: ${profile.name}")
     }
 
-    Scaffold(
-        containerColor = AmoledBlack,
+    Box(modifier = Modifier.fillMaxSize().background(AmoledBlack)) {
+        Image(
+            painter = painterResource(id = R.drawable.app_bg),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Scaffold(
+            containerColor = Color.Transparent,
         topBar = {
             Row(
                 modifier = Modifier
@@ -242,14 +314,14 @@ fun TakasayTunnelApp() {
                             letterSpacing = 1.6.sp
                         )
                         Text(
-                            text = "v1.3.0 · Stage 3B Full VPN",
+                            text = "v1.3.2 · Stage 3B Full VPN",
                             color = SilverMuted,
                             fontSize = 11.sp
                         )
                     }
                 }
                 OutlinedButton(
-                    onClick = { showImportDialog = true },
+                    onClick = { openImportDialog(0) },
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, BorderSilver),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -263,7 +335,7 @@ fun TakasayTunnelApp() {
         },
         bottomBar = {
             NavigationBar(
-                containerColor = SurfaceDark,
+                containerColor = Color(0xE60B0B0B),
                 tonalElevation = 0.dp
             ) {
                 NavigationBarItem(
@@ -348,6 +420,7 @@ fun TakasayTunnelApp() {
                         store.saveSelectedId(profile.id)
                         appendLog("Selected profile: ${profile.name} (${profile.protocol.label})")
                     },
+                    onExport = { profile -> launchExportFile(profile) },
                     onDelete = { profile ->
                         profiles = profiles.filterNot { it.id == profile.id }
                         store.saveProfiles(profiles)
@@ -361,7 +434,8 @@ fun TakasayTunnelApp() {
                         }
                         appendLog("Removed profile: ${profile.name}")
                     },
-                    onImportClick = { showImportDialog = true }
+                    onCreateClick = { openImportDialog(1) },
+                    onImportFileClick = { launchImportFile() }
                 )
 
                 Tab.LOGS -> LogsScreen(
@@ -374,7 +448,9 @@ fun TakasayTunnelApp() {
 
     if (showImportDialog) {
         ImportConfigDialog(
+            initialMode = dialogInitialTab,
             onDismiss = { showImportDialog = false },
+            onPickFile = { launchImportFile() },
             onImportRaw = { raw ->
                 val result = ConfigParser.parse(raw)
                 result.onSuccess { profile ->
@@ -390,6 +466,7 @@ fun TakasayTunnelApp() {
                 showImportDialog = false
             }
         )
+    }
     }
 }
 
@@ -585,34 +662,58 @@ private fun ProfilesScreen(
     profiles: List<TunnelProfile>,
     selectedId: String?,
     onSelect: (TunnelProfile) -> Unit,
+    onExport: (TunnelProfile) -> Unit,
     onDelete: (TunnelProfile) -> Unit,
-    onImportClick: () -> Unit
+    onCreateClick: () -> Unit,
+    onImportFileClick: () -> Unit
 ) {
-    if (profiles.isEmpty()) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Belum ada profil config", color = PureWhite, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Text("Mendukung host:port@user:pass, SSH, VLESS, VMess, Trojan, SS, JSON", color = SilverMuted, fontSize = 12.sp)
-            Spacer(Modifier.height(16.dp))
             Button(
-                onClick = onImportClick,
+                onClick = onCreateClick,
+                modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = AmoledBlack),
                 shape = RoundedCornerShape(10.dp)
             ) {
-                Text("Import / Tambah SSH")
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Buat Config", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            OutlinedButton(
+                onClick = onImportFileClick,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, BorderSilver),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite)
+            ) {
+                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Impor File", fontSize = 12.sp)
             }
         }
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(vertical = 8.dp)
-        ) {
-            items(profiles, key = { it.id }) { profile ->
+
+        if (profiles.isEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("Belum ada profil config", color = PureWhite, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Text("Buat manual SSH atau impor file .tks / .json", color = SilverMuted, fontSize = 12.sp)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(vertical = 8.dp)
+            ) {
+                items(profiles, key = { it.id }) { profile ->
                 val isSelected = profile.id == selectedId
                 Surface(
                     modifier = Modifier
@@ -672,6 +773,13 @@ private fun ProfilesScreen(
                                 fontFamily = FontFamily.Monospace
                             )
                         }
+                        IconButton(onClick = { onExport(profile) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.FileDownload,
+                                contentDescription = "Ekspor Config",
+                                tint = PureWhite
+                            )
+                        }
                         IconButton(onClick = { onDelete(profile) }) {
                             Icon(
                                 imageVector = Icons.Outlined.DeleteOutline,
@@ -684,6 +792,7 @@ private fun ProfilesScreen(
             }
         }
     }
+}
 }
 
 @Composable
@@ -732,11 +841,13 @@ private fun LogsScreen(
 
 @Composable
 private fun ImportConfigDialog(
+    initialMode: Int = 0,
     onDismiss: () -> Unit,
+    onPickFile: () -> Unit,
     onImportRaw: (String) -> String?,
     onCreateManualSsh: (TunnelProfile) -> Unit
 ) {
-    var mode by remember { mutableStateOf(0) }
+    var mode by remember(initialMode) { mutableStateOf(initialMode) }
     var rawText by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var host by remember { mutableStateOf("") }
@@ -795,6 +906,18 @@ private fun ImportConfigDialog(
                             .heightIn(min = 120.dp),
                         colors = fieldColors
                     )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onPickFile,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, BorderSilver),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite)
+                    ) {
+                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pilih File (.tks / .json)", fontSize = 12.sp)
+                    }
                 } else {
                     Text("Mode Koneksi", color = SilverMuted, fontSize = 11.sp)
                     Row(

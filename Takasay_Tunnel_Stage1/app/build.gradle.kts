@@ -7,12 +7,12 @@ android {
     namespace = "com.takasay.tunnel"
     compileSdk = 34
 
-   defaultConfig {
+    defaultConfig {
         applicationId = "com.takasay.tunnel"
         minSdk = 30
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.3.0-stage3b"
+        versionCode = 6
+        versionName = "1.3.2-stage3b"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
