@@ -19,6 +19,19 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Download hev-socks5-tunnel AAR
+        run: |
+          mkdir -p Takasay_Tunnel_Stage1/app/libs
+          AAR_URL=$(curl -fsSL https://api.github.com/repos/heiher/hev-socks5-tunnel/releases/latest \
+            | python3 -c "import sys, json; assets = json.load(sys.stdin).get('assets', []); print(next((a['browser_download_url'] for a in assets if a['name'].endswith('.aar')), ''))")
+          if [ -z "$AAR_URL" ]; then
+            echo "ERROR: Could not find .aar asset in heiher/hev-socks5-tunnel latest release."
+            exit 1
+          fi
+          echo "Downloading: $AAR_URL"
+          curl -fSL -o Takasay_Tunnel_Stage1/app/libs/hev-socks5-tunnel.aar "$AAR_URL"
+          ls -lh Takasay_Tunnel_Stage1/app/libs/hev-socks5-tunnel.aar
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
