@@ -7,9 +7,9 @@ android {
     namespace = "com.takasay.tunnel"
     compileSdk = 34
 
-    defaultConfig {
+   defaultConfig {
         applicationId = "com.takasay.tunnel"
-        minSdk = 26
+        minSdk = 30
         targetSdk = 34
         versionCode = 4
         versionName = "1.3.0-stage3b"
