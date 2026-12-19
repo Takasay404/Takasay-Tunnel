@@ -1,0 +1,142 @@
+package com.takasay.tunnel.model
+
+import android.net.Uri
+import android.util.Base64
+import org.json.JSONObject
+import java.util.UUID
+
+enum class TunnelProtocol(val label: String) {
+    VLESS("VLESS"),
+    VMESS("VMESS"),
+    TROJAN("TROJAN"),
+    SHADOWSOCKS("SS"),
+    JSON("JSON")
+}
+
+data class TunnelProfile(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val protocol: TunnelProtocol,
+    val server: String,
+    val port: Int,
+    val rawConfig: String
+)
+
+object ConfigParser {
+    fun parse(input: String): Result<TunnelProfile> {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Config kosong."))
+        }
+
+        return try {
+            when {
+                trimmed.startsWith("vless://", ignoreCase = true) -> parseUri(trimmed, TunnelProtocol.VLESS)
+                trimmed.startsWith("trojan://", ignoreCase = true) -> parseUri(trimmed, TunnelProtocol.TROJAN)
+                trimmed.startsWith("vmess://", ignoreCase = true) -> parseVmess(trimmed)
+                trimmed.startsWith("ss://", ignoreCase = true) -> parseShadowsocks(trimmed)
+                trimmed.startsWith("{") -> parseJson(trimmed)
+                else -> Result.failure(
+                    IllegalArgumentException("Format belum didukung. Gunakan vless://, vmess://, trojan://, ss://, atau JSON.")
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException("Gagal membaca config: ${e.message ?: "format tidak valid"}"))
+        }
+    }
+
+    private fun parseUri(raw: String, protocol: TunnelProtocol): Result<TunnelProfile> {
+        val uri = Uri.parse(raw)
+        val host = uri.host ?: return Result.failure(IllegalArgumentException("Host tidak ditemukan."))
+        val port = if (uri.port > 0) uri.port else 443
+        val remark = uri.fragment?.takeIf { it.isNotBlank() }?.let { Uri.decode(it) } ?: "$host:$port"
+        return Result.success(
+            TunnelProfile(
+                name = remark,
+                protocol = protocol,
+                server = host,
+                port = port,
+                rawConfig = raw
+            )
+        )
+    }
+
+    private fun parseVmess(raw: String): Result<TunnelProfile> {
+        val encoded = raw.removePrefix("vmess://").removePrefix("VMESS://").trim()
+        val decodedBytes = Base64.decode(encoded, Base64.DEFAULT)
+        val json = JSONObject(String(decodedBytes, Charsets.UTF_8))
+        val host = json.optString("add", "").trim()
+        if (host.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Field 'add' (host) tidak ditemukan di VMESS."))
+        }
+        val port = json.optString("port", "443").toIntOrNull() ?: json.optInt("port", 443)
+        val remark = json.optString("ps", "$host:$port").ifBlank { "$host:$port" }
+        return Result.success(
+            TunnelProfile(
+                name = remark,
+                protocol = TunnelProtocol.VMESS,
+                server = host,
+                port = port,
+                rawConfig = raw
+            )
+        )
+    }
+
+    private fun parseShadowsocks(raw: String): Result<TunnelProfile> {
+        val withoutScheme = raw.substring(5)
+        val hashIndex = withoutScheme.indexOf('#')
+        val body = if (hashIndex >= 0) withoutScheme.substring(0, hashIndex) else withoutScheme
+        val remark = if (hashIndex >= 0) Uri.decode(withoutScheme.substring(hashIndex + 1)) else "Shadowsocks"
+        val atIndex = body.lastIndexOf('@')
+        val serverPart = if (atIndex >= 0) body.substring(atIndex + 1) else return Result.failure(
+            IllegalArgumentException("Format ss:// harus mengandung '@host:port'.")
+        )
+        val hostPort = serverPart.substringBefore('?').substringBefore('/')
+        val host = hostPort.substringBeforeLast(':')
+        val port = hostPort.substringAfterLast(':', "8388").toIntOrNull() ?: 8388
+        return Result.success(
+            TunnelProfile(
+                name = remark.ifBlank { "$host:$port" },
+                protocol = TunnelProtocol.SHADOWSOCKS,
+                server = host,
+                port = port,
+                rawConfig = raw
+            )
+        )
+    }
+
+    private fun parseJson(raw: String): Result<TunnelProfile> {
+        val json = JSONObject(raw)
+        val remark = json.optString("remarks", json.optString("name", "Custom JSON Config"))
+        val outbounds = json.optJSONArray("outbounds")
+        var server = "json-config"
+        var port = 443
+        if (outbounds != null && outbounds.length() > 0) {
+            val first = outbounds.optJSONObject(0)
+            val settings = first?.optJSONObject("settings")
+            val vnext = settings?.optJSONArray("vnext")
+            val servers = settings?.optJSONArray("servers")
+            when {
+                vnext != null && vnext.length() > 0 -> {
+                    val v0 = vnext.optJSONObject(0)
+                    server = v0?.optString("address", server) ?: server
+                    port = v0?.optInt("port", port) ?: port
+                }
+                servers != null && servers.length() > 0 -> {
+                    val s0 = servers.optJSONObject(0)
+                    server = s0?.optString("address", server) ?: server
+                    port = s0?.optInt("port", port) ?: port
+                }
+            }
+        }
+        return Result.success(
+            TunnelProfile(
+                name = remark.ifBlank { "Custom JSON Config" },
+                protocol = TunnelProtocol.JSON,
+                server = server,
+                port = port,
+                rawConfig = raw
+            )
+        )
+    }
+}
