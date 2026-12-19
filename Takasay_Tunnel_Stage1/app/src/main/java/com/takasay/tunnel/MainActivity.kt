@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -71,18 +72,37 @@ import java.util.Date
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private val incomingUriState = mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        incomingUriState.value = extractConfigUri(intent)
         setContent {
             TakasayTunnelTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = AmoledBlack
                 ) {
-                    TakasayTunnelApp()
+                    TakasayTunnelApp(
+                        incomingConfigUri = incomingUriState.value,
+                        onIncomingUriConsumed = { incomingUriState.value = null }
+                    )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        incomingUriState.value = extractConfigUri(intent)
+    }
+
+    private fun extractConfigUri(intent: Intent?): Uri? {
+        return when (intent?.action) {
+            Intent.ACTION_VIEW -> intent.data
+            else -> null
         }
     }
 }
@@ -97,7 +117,10 @@ private fun timestamp(): String =
     SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
 @Composable
-fun TakasayTunnelApp() {
+fun TakasayTunnelApp(
+    incomingConfigUri: Uri? = null,
+    onIncomingUriConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val store = remember { ProfileStore(context) }
 
@@ -235,6 +258,27 @@ fun TakasayTunnelApp() {
         exportFileLauncher.launch(ConfigFileManager.suggestedFileName(profile))
     }
 
+    LaunchedEffect(incomingConfigUri) {
+        val uri = incomingConfigUri ?: return@LaunchedEffect
+        ConfigFileManager.importFromUri(context, uri)
+            .onSuccess { profile ->
+                profiles = listOf(profile) + profiles
+                selectedId = profile.id
+                store.saveProfiles(profiles)
+                store.saveSelectedId(profile.id)
+                val extra = if (profile.protocol == TunnelProtocol.SSH) " [${profile.sshMode.label}]" else ""
+                appendLog("Auto-imported ${profile.protocol.label}$extra: ${profile.name}")
+                Toast.makeText(context, "Config diimpor: ${profile.name}", Toast.LENGTH_SHORT).show()
+                activeTab = Tab.HOME
+            }
+            .onFailure { err ->
+                val msg = err.message ?: "File bukan config Takasay yang valid."
+                appendLog("Auto-import gagal: $msg")
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        onIncomingUriConsumed()
+    }
+
     fun connectWithVpnPermission(profile: TunnelProfile) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -314,7 +358,7 @@ fun TakasayTunnelApp() {
                             letterSpacing = 1.6.sp
                         )
                         Text(
-                            text = "v1.3.2 · Stage 3B Full VPN",
+                            text = "v1.3.3 · Stage 3B Full VPN",
                             color = SilverMuted,
                             fontSize = 11.sp
                         )
