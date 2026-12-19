@@ -12,6 +12,11 @@ import java.net.Socket
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 class TakasaySocketFactory(
     private val profile: TunnelProfile,
@@ -56,16 +61,25 @@ class TakasaySocketFactory(
     }
 
     private fun wrapTlsWithSni(base: Socket, sniHost: String, port: Int): Socket {
-        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-        val ssl = factory.createSocket(base, sniHost, port, true) as SSLSocket
-        val params = ssl.sslParameters
-        params.serverNames = listOf(SNIHostName(sniHost))
-        ssl.sslParameters = params
-        ssl.soTimeout = CONNECT_TIMEOUT_MS
-        ssl.startHandshake()
-        ssl.soTimeout = 0
-        onLog("TLS handshake OK (${ssl.session.protocol})")
-        return ssl
+    val trustAll = arrayOf<TrustManager>(
+        object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+    )
+    val sslContext = SSLContext.getInstance("TLS")
+    sslContext.init(null, trustAll, SecureRandom())
+    val factory = sslContext.socketFactory
+    val ssl = factory.createSocket(base, sniHost, port, true) as SSLSocket
+    val params = ssl.sslParameters
+    params.serverNames = listOf(SNIHostName(sniHost))
+    ssl.sslParameters = params
+    ssl.soTimeout = CONNECT_TIMEOUT_MS
+    ssl.startHandshake()
+    ssl.soTimeout = 0
+    onLog("TLS handshake OK (${ssl.session.protocol})")
+    return ssl
     }
 
     private fun sendPayloadAndPeek(socket: Socket, targetHost: String, targetPort: Int) {
