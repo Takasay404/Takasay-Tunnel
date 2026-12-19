@@ -1424,7 +1424,8 @@ private fun OpticalGlassDraggableNav(
                 .liquidGlass(shape = RoundedCornerShape(999.dp), elevated = true, borderWidth = 1.2.dp)
                 .padding(5.dp)
         ) {
-            val slotWidthPx = with(density) { (maxWidth / tabs.size).toPx() }
+            val slotWidth = maxWidth / tabs.size
+            val slotWidthPx = with(density) { slotWidth.toPx() }
             val maxIndex = (tabs.size - 1).toFloat()
 
             Box(
@@ -1461,7 +1462,7 @@ private fun OpticalGlassDraggableNav(
                 Box(
                     modifier = Modifier
                         .offset { IntOffset((animatedIndex * slotWidthPx).roundToInt(), 0) }
-                        .width(maxWidth / tabs.size)
+                        .width(slotWidth)
                         .fillMaxHeight()
                         .graphicsLayer {
                             scaleX = lensScaleX

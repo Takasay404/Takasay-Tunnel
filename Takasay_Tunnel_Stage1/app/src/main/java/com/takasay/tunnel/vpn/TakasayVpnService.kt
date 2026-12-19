@@ -55,7 +55,7 @@ class TakasayVpnService : VpnService() {
             .addAddress(HevConfigWriter.TUN_IPV4, 30)
             .addRoute("0.0.0.0", 0)
             .apply {
-                val validDns = customDns.takeIf { it.matches(Regex("^\d{1,3}(\.\d{1,3}){3}$")) }
+                val validDns = customDns.takeIf { it.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) }
                 if (validDns != null) {
                     addDnsServer(validDns)
                     emitLog("Custom DNS aktif: $validDns")
