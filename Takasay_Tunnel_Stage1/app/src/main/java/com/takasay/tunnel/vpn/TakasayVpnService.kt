@@ -36,14 +36,16 @@ class TakasayVpnService : VpnService() {
 
             ACTION_START, null -> {
                 val socksPort = intent?.getIntExtra(EXTRA_SOCKS_PORT, 10808) ?: 10808
+                val customDns = intent?.getStringExtra(EXTRA_DNS_SERVER)?.trim().orEmpty()
+                val rootHotspot = intent?.getBooleanExtra(EXTRA_ROOT_HOTSPOT, false) ?: false
                 startForegroundWithNotification(socksPort)
-                startVpn(socksPort)
+                startVpn(socksPort, customDns, rootHotspot)
             }
         }
         return START_STICKY
     }
 
-    private fun startVpn(socksPort: Int) {
+    private fun startVpn(socksPort: Int, customDns: String = "", rootHotspot: Boolean = false) {
         if (running) return
         instance = this
 
@@ -52,7 +54,15 @@ class TakasayVpnService : VpnService() {
             .setMtu(HevConfigWriter.TUN_MTU)
             .addAddress(HevConfigWriter.TUN_IPV4, 30)
             .addRoute("0.0.0.0", 0)
-            .addDnsServer(HevConfigWriter.DNS_VIRTUAL_IP)
+            .apply {
+                val validDns = customDns.takeIf { it.matches(Regex("^\d{1,3}(\.\d{1,3}){3}$")) }
+                if (validDns != null) {
+                    addDnsServer(validDns)
+                    emitLog("Custom DNS aktif: $validDns")
+                } else {
+                    addDnsServer(HevConfigWriter.DNS_VIRTUAL_IP)
+                }
+            }
 
         // Extra safeguard against routing loops: exclude self from tun0
         runCatching { builder.addDisallowedApplication(packageName) }
@@ -87,6 +97,12 @@ class TakasayVpnService : VpnService() {
             val ok = TProxyService.TProxyStartService(configFile.absolutePath, pfd.fd)
             val alive = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(ok)
             emitLog("hev-socks5-tunnel start=$ok, running=$alive")
+            if (ok && rootHotspot) {
+                Thread {
+                    Thread.sleep(600)
+                    RootHotspotRouter.enable("tun0") { msg -> emitLog(msg) }
+                }.start()
+            }
             ok
         } catch (t: Throwable) {
             Log.e(TAG, "hev-socks5-tunnel error", t)
@@ -106,6 +122,7 @@ class TakasayVpnService : VpnService() {
     }
 
     private fun stopVpn(notifyListener: Boolean) {
+        RootHotspotRouter.disable("tun0") { msg -> emitLog(msg) }
         if (!running && vpnInterface == null) {
             isRunning = false
             instance = null
@@ -197,6 +214,8 @@ class TakasayVpnService : VpnService() {
         const val ACTION_START = "com.takasay.tunnel.ACTION_START"
         const val ACTION_STOP = "com.takasay.tunnel.ACTION_STOP"
         const val EXTRA_SOCKS_PORT = "extra_socks_port"
+        const val EXTRA_DNS_SERVER = "extra_dns_server"
+        const val EXTRA_ROOT_HOTSPOT = "extra_root_hotspot"
 
         private const val CHANNEL_ID = "takasay_tunnel_vpn"
         private const val NOTIFICATION_ID = 1001

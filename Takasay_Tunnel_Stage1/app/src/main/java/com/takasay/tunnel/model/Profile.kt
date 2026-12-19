@@ -34,7 +34,9 @@ data class TunnelProfile(
     val proxy: String = "",
     val payload: String = "",
     val useTls: Boolean = false,
-    val sshMode: SshMode = SshMode.DIRECT
+    val sshMode: SshMode = SshMode.DIRECT,
+    val udpEnabled: Boolean = true,
+    val udpgwPort: Int = 7300
 )
 
 object ConfigParser {

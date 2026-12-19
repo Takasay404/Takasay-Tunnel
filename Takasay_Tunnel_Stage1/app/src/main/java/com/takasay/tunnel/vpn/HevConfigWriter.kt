@@ -26,7 +26,7 @@ object HevConfigWriter {
             socks5:
               port: $socksPort
               address: '$socksHost'
-              udp: 'tcp'
+              udp: 'udp'
 
             mapdns:
               address: $DNS_VIRTUAL_IP

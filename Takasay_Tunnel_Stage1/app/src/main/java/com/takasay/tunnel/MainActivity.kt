@@ -8,6 +8,22 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import androidx.compose.material.icons.outlined.WifiTethering
+import com.takasay.tunnel.net.LocalHttpProxyServer
+import androidx.compose.material3.Switch
+import androidx.compose.material.icons.outlined.Edit
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Spring
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -16,7 +32,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -44,11 +65,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -58,6 +82,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.takasay.tunnel.data.ConfigFileManager
 import com.takasay.tunnel.data.ProfileStore
 import com.takasay.tunnel.model.ConfigParser
@@ -65,8 +90,10 @@ import com.takasay.tunnel.model.SshMode
 import com.takasay.tunnel.model.TunnelProfile
 import com.takasay.tunnel.model.TunnelProtocol
 import com.takasay.tunnel.net.SshTunnelClient
-import com.takasay.tunnel.vpn.TakasayVpnService
 import com.takasay.tunnel.ui.theme.*
+import com.takasay.tunnel.vpn.TakasayVpnService
+import hev.htproxy.TProxyService
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -76,6 +103,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!isTaskRoot && intent?.action == Intent.ACTION_VIEW && (intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) == 0) {
+            val standalone = Intent(intent).apply {
+                setClass(this@MainActivity, MainActivity::class.java)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            startActivity(standalone)
+            finish()
+            return
+        }
         enableEdgeToEdge()
         incomingUriState.value = extractConfigUri(intent)
         setContent {
@@ -107,10 +148,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab(val label: String) {
-    HOME("Home"),
-    PROFILES("Profiles"),
-    LOGS("Logs")
+private enum class Tab(val label: String, val icon: ImageVector) {
+    HOME("Home", Icons.Outlined.Home),
+    PROFILES("Profiles", Icons.Outlined.ListAlt),
+    LOGS("Logs", Icons.Outlined.Terminal)
 }
 
 private fun timestamp(): String =
@@ -127,19 +168,35 @@ fun TakasayTunnelApp(
     var activeTab by remember { mutableStateOf(Tab.HOME) }
     var profiles by remember { mutableStateOf(store.loadProfiles()) }
     var selectedId by remember { mutableStateOf(store.loadSelectedId() ?: profiles.firstOrNull()?.id) }
-    var isConnected by remember { mutableStateOf(false) }
+    var isConnected by remember { mutableStateOf(TakasayVpnService.isRunning) }
     var isConnecting by remember { mutableStateOf(false) }
+    var islandExpanded by remember { mutableStateOf(false) }
+    var trafficStats by remember { mutableStateOf(VpnTrafficStats()) }
     var showImportDialog by remember { mutableStateOf(false) }
     var dialogInitialTab by remember { mutableStateOf(0) }
+    var editingProfile by remember { mutableStateOf<TunnelProfile?>(null) }
+    var hotspotEnabled by remember { mutableStateOf(store.loadHotspotEnabled()) }
+    var rootHotspotEnabled by remember { mutableStateOf(store.loadRootHotspotEnabled()) }
+    var httpProxyPort by remember { mutableStateOf(store.loadHttpProxyPort()) }
+    var customDns by remember { mutableStateOf(store.loadCustomDns()) }
+    var showNetworkDialog by remember { mutableStateOf(false) }
     var pendingExportProfile by remember { mutableStateOf<TunnelProfile?>(null) }
+    var pendingProfile by remember { mutableStateOf<TunnelProfile?>(null) }
     var logs by remember {
         mutableStateOf(
             listOf(
-                "[${timestamp()}] Takasay Tunnel Stage 3B ready.",
+                "[${timestamp()}] Takasay Tunnel v1.4.4 Root Hotspot ready.",
                 "[${timestamp()}] Engine: SSH + Payload -> SOCKS5 (127.0.0.1:${SshTunnelClient.SOCKS_PORT}) -> tun0",
-                "[${timestamp()}] Mendukung paste JSON SSH (host, port, user, pass, proxy, payload)"
+                "[${timestamp()}] Mendukung file .tks, paste JSON SSH, dan Dynamic Island VPN."
             )
         )
+    }
+
+    LaunchedEffect(Unit) {
+        if (TakasayVpnService.isRunning && !isConnected) {
+            isConnected = true
+            isConnecting = false
+        }
     }
 
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -150,12 +207,12 @@ fun TakasayTunnelApp(
         }
     }
 
-    var pendingProfile by remember { mutableStateOf<TunnelProfile?>(null) }
-
     fun startVpnService() {
         val vpnIntent = Intent(context, TakasayVpnService::class.java).apply {
             action = TakasayVpnService.ACTION_START
             putExtra(TakasayVpnService.EXTRA_SOCKS_PORT, SshTunnelClient.SOCKS_PORT)
+            putExtra(TakasayVpnService.EXTRA_DNS_SERVER, customDns)
+            putExtra(TakasayVpnService.EXTRA_ROOT_HOTSPOT, rootHotspotEnabled)
         }
         ContextCompat.startForegroundService(context, vpnIntent)
     }
@@ -178,6 +235,8 @@ fun TakasayTunnelApp(
                     if (connected) {
                         startVpnService()
                     } else {
+                        islandExpanded = false
+                        trafficStats = VpnTrafficStats()
                         stopVpnService()
                     }
                 }
@@ -185,9 +244,42 @@ fun TakasayTunnelApp(
         )
     }
 
+    // Live traffic & duration poller for Dynamic Island
+    LaunchedEffect(isConnected) {
+        if (!isConnected) {
+            trafficStats = VpnTrafficStats()
+            return@LaunchedEffect
+        }
+        var lastTx = -1L
+        var lastRx = -1L
+        var elapsed = 0L
+        while (isConnected) {
+            val rawStats = runCatching { TProxyService.TProxyGetStats() }.getOrNull()
+            if (rawStats != null && rawStats.size >= 4) {
+                val txTotal = rawStats[1].coerceAtLeast(0L)
+                val rxTotal = rawStats[3].coerceAtLeast(0L)
+                val txBps = if (lastTx >= 0L) (txTotal - lastTx).coerceAtLeast(0L) else 0L
+                val rxBps = if (lastRx >= 0L) (rxTotal - lastRx).coerceAtLeast(0L) else 0L
+                lastTx = txTotal
+                lastRx = rxTotal
+                trafficStats = VpnTrafficStats(
+                    rxBps = rxBps,
+                    txBps = txBps,
+                    rxTotal = rxTotal,
+                    txTotal = txTotal,
+                    elapsedSec = elapsed
+                )
+            } else {
+                trafficStats = trafficStats.copy(elapsedSec = elapsed)
+            }
+            elapsed += 1L
+            delay(1000L)
+        }
+    }
+
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { /* Notification is optional for VPN operation */ }
+    ) { /* Notification optional */ }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -196,7 +288,7 @@ fun TakasayTunnelApp(
         pendingProfile = null
         if (result.resultCode == Activity.RESULT_OK && profile != null) {
             isConnecting = true
-            sshClient.connect(profile)
+            sshClient.connect(profile, hotspotEnabled, httpProxyPort)
         } else {
             appendLog("Izin VPN ditolak.")
         }
@@ -234,7 +326,11 @@ fun TakasayTunnelApp(
             ConfigFileManager.exportToUri(context, uri, profile)
                 .onSuccess {
                     appendLog("Exported config: ${profile.name} (.${ConfigFileManager.FILE_EXTENSION})")
-                    Toast.makeText(context, "Config diekspor: ${ConfigFileManager.suggestedFileName(profile)}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        "Config diekspor: ${ConfigFileManager.suggestedFileName(profile)}",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
                 .onFailure { err ->
                     val msg = err.message ?: "Gagal menyimpan file."
@@ -245,6 +341,7 @@ fun TakasayTunnelApp(
     }
 
     fun openImportDialog(initialTab: Int = 0) {
+        editingProfile = null
         dialogInitialTab = initialTab
         showImportDialog = true
     }
@@ -295,8 +392,18 @@ fun TakasayTunnelApp(
             vpnPermissionLauncher.launch(prepareIntent)
         } else {
             isConnecting = true
-            sshClient.connect(profile)
+            sshClient.connect(profile, hotspotEnabled, httpProxyPort)
         }
+    }
+
+    fun disconnectAll() {
+        stopVpnService()
+        sshClient.disconnect()
+        isConnecting = false
+        isConnected = false
+        islandExpanded = false
+        trafficStats = VpnTrafficStats()
+        appendLog("Session stopped.")
     }
 
     DisposableEffect(Unit) {
@@ -307,6 +414,8 @@ fun TakasayTunnelApp(
                     sshClient.disconnect()
                     isConnecting = false
                     isConnected = false
+                    islandExpanded = false
+                    trafficStats = VpnTrafficStats()
                     appendLog("Session stopped from notification.")
                 }
             }
@@ -328,189 +437,258 @@ fun TakasayTunnelApp(
         appendLog("Added ${profile.protocol.label}$extra: ${profile.name}")
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(AmoledBlack)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AmoledBlack)
+    ) {
         Image(
             painter = painterResource(id = R.drawable.app_bg),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
+
         Scaffold(
             containerColor = Color.Transparent,
-        topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ButterflyEmblem(modifier = Modifier.size(28.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = "TAKASAY TUNNEL",
-                            color = PureWhite,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.6.sp
-                        )
-                        Text(
-                            text = "v1.3.3 · Stage 3B Full VPN",
-                            color = SilverMuted,
-                            fontSize = 11.sp
-                        )
+            topBar = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Dynamic Island VPN Pill (muncul otomatis saat Connecting / Connected)
+                    DynamicIslandBanner(
+                        visible = isConnecting || isConnected,
+                        isConnecting = isConnecting,
+                        profileName = selectedProfile?.name ?: "Takasay Tunnel",
+                        profileSubtitle = selectedProfile?.let { "${it.server}:${it.port}" } ?: "127.0.0.1:${SshTunnelClient.SOCKS_PORT}",
+                        modeBadge = selectedProfile?.let {
+                            if (it.protocol == TunnelProtocol.SSH) "${it.protocol.label} · ${it.sshMode.label}"
+                            else it.protocol.label
+                        } ?: "SSH",
+                        stats = trafficStats,
+                        expanded = islandExpanded,
+                        onToggleExpand = { islandExpanded = !islandExpanded },
+                        onDisconnect = { disconnectAll() }
+                    )
+
+                    // Liquid Glass Top Header
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(shape = RoundedCornerShape(22.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .liquidGlass(shape = CircleShape, elevated = true),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ButterflyEmblem(modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "TAKASAY TUNNEL",
+                                    color = PureWhite,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.6.sp
+                                )
+                                Text(
+                                    text = "v1.4.0 · Liquid Glass VPN",
+                                    color = SilverMuted,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .liquidGlassPill()
+                                .clickable { showNetworkDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Outlined.WifiTethering,
+                                contentDescription = "Hotspot & DNS",
+                                tint = if (hotspotEnabled || rootHotspotEnabled || customDns.isNotBlank()) Color(0xFF38F2A2) else PureWhite,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (hotspotEnabled || rootHotspotEnabled) "Hotspot" else "DNS",
+                                color = PureWhite,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .liquidGlassPill()
+                                .clickable { openImportDialog(0) }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, tint = PureWhite, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Import", color = PureWhite, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
-                OutlinedButton(
-                    onClick = { openImportDialog(0) },
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, BorderSilver),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite)
-                ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Import", fontSize = 12.sp)
-                }
-            }
-        },
-        bottomBar = {
-            NavigationBar(
-                containerColor = Color(0xE60B0B0B),
-                tonalElevation = 0.dp
-            ) {
-                NavigationBarItem(
-                    selected = activeTab == Tab.HOME,
-                    onClick = { activeTab = Tab.HOME },
-                    icon = { Icon(Icons.Outlined.Home, contentDescription = "Home") },
-                    label = { Text("Home") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = AmoledBlack,
-                        selectedTextColor = PureWhite,
-                        indicatorColor = PureWhite,
-                        unselectedIconColor = SilverMuted,
-                        unselectedTextColor = SilverMuted
-                    )
-                )
-                NavigationBarItem(
-                    selected = activeTab == Tab.PROFILES,
-                    onClick = { activeTab = Tab.PROFILES },
-                    icon = { Icon(Icons.Outlined.ListAlt, contentDescription = "Profiles") },
-                    label = { Text("Profiles") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = AmoledBlack,
-                        selectedTextColor = PureWhite,
-                        indicatorColor = PureWhite,
-                        unselectedIconColor = SilverMuted,
-                        unselectedTextColor = SilverMuted
-                    )
-                )
-                NavigationBarItem(
-                    selected = activeTab == Tab.LOGS,
-                    onClick = { activeTab = Tab.LOGS },
-                    icon = { Icon(Icons.Outlined.Terminal, contentDescription = "Logs") },
-                    label = { Text("Logs") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = AmoledBlack,
-                        selectedTextColor = PureWhite,
-                        indicatorColor = PureWhite,
-                        unselectedIconColor = SilverMuted,
-                        unselectedTextColor = SilverMuted
-                    )
-                )
-            }
-        }
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 20.dp)
-        ) {
-            when (activeTab) {
-                Tab.HOME -> HomeScreen(
-                    selectedProfile = selectedProfile,
-                    isConnected = isConnected,
-                    isConnecting = isConnecting,
-                    onToggleConnect = {
-                        if (selectedProfile == null) {
-                            appendLog("No profile selected. Tap Import to add a config.")
-                            showImportDialog = true
-                        } else if (isConnected || isConnecting) {
-                            stopVpnService()
-                            sshClient.disconnect()
-                            isConnecting = false
-                            isConnected = false
-                            appendLog("Session stopped.")
-                        } else if (selectedProfile.protocol == TunnelProtocol.SSH) {
-                            connectWithVpnPermission(selectedProfile)
-                        } else {
-                            isConnected = true
-                            appendLog("UI preview active for ${selectedProfile.protocol.label} (${selectedProfile.server}:${selectedProfile.port}). sing-box core planned for Stage 4.")
-                        }
-                    },
-                    onOpenProfiles = { activeTab = Tab.PROFILES },
-                    recentLogs = logs.takeLast(4)
-                )
-
-                Tab.PROFILES -> ProfilesScreen(
-                    profiles = profiles,
-                    selectedId = selectedId,
-                    onSelect = { profile ->
-                        selectedId = profile.id
-                        store.saveSelectedId(profile.id)
-                        appendLog("Selected profile: ${profile.name} (${profile.protocol.label})")
-                    },
-                    onExport = { profile -> launchExportFile(profile) },
-                    onDelete = { profile ->
-                        profiles = profiles.filterNot { it.id == profile.id }
-                        store.saveProfiles(profiles)
-                        if (selectedId == profile.id) {
-                            stopVpnService()
-                            sshClient.disconnect()
-                            selectedId = profiles.firstOrNull()?.id
-                            store.saveSelectedId(selectedId)
-                            isConnected = false
-                            isConnecting = false
-                        }
-                        appendLog("Removed profile: ${profile.name}")
-                    },
-                    onCreateClick = { openImportDialog(1) },
-                    onImportFileClick = { launchImportFile() }
-                )
-
-                Tab.LOGS -> LogsScreen(
-                    logs = logs,
-                    onClear = { logs = listOf("[${timestamp()}] Logs cleared.") }
-                )
-            }
-        }
-    }
-
-    if (showImportDialog) {
-        ImportConfigDialog(
-            initialMode = dialogInitialTab,
-            onDismiss = { showImportDialog = false },
-            onPickFile = { launchImportFile() },
-            onImportRaw = { raw ->
-                val result = ConfigParser.parse(raw)
-                result.onSuccess { profile ->
-                    saveAndSelect(profile)
-                    showImportDialog = false
-                }.onFailure { err ->
-                    appendLog("Import error: ${err.message}")
-                }
-                result.exceptionOrNull()?.message
             },
-            onCreateManualSsh = { profile ->
-                saveAndSelect(profile)
-                showImportDialog = false
+            bottomBar = {
+                // Floating Liquid Glass Bottom Navigation Pill
+                OpticalGlassDraggableNav(
+                    activeTab = activeTab,
+                    onSelectTab = { activeTab = it }
+                )
             }
-        )
-    }
+        ) { padding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 16.dp)
+            ) {
+                when (activeTab) {
+                    Tab.HOME -> HomeScreen(
+                        selectedProfile = selectedProfile,
+                        isConnected = isConnected,
+                        isConnecting = isConnecting,
+                        stats = trafficStats,
+                        onToggleConnect = {
+                            if (selectedProfile == null) {
+                                appendLog("No profile selected. Tap Import to add a config.")
+                                openImportDialog(0)
+                            } else if (isConnected || isConnecting) {
+                                disconnectAll()
+                            } else if (selectedProfile.protocol == TunnelProtocol.SSH) {
+                                connectWithVpnPermission(selectedProfile)
+                            } else {
+                                isConnected = true
+                                appendLog("UI preview active for ${selectedProfile.protocol.label} (${selectedProfile.server}:${selectedProfile.port}). sing-box core planned for Stage 4.")
+                            }
+                        },
+                        onOpenProfiles = { activeTab = Tab.PROFILES },
+                        recentLogs = logs.takeLast(4)
+                    )
+
+                    Tab.PROFILES -> ProfilesScreen(
+                        profiles = profiles,
+                        selectedId = selectedId,
+                        onSelect = { profile ->
+                            selectedId = profile.id
+                            store.saveSelectedId(profile.id)
+                            appendLog("Selected profile: ${profile.name} (${profile.protocol.label})")
+                        },
+                        onEdit = { profile ->
+                            editingProfile = profile
+                            dialogInitialTab = 1
+                            showImportDialog = true
+                        },
+                        onExport = { profile -> launchExportFile(profile) },
+                        onDelete = { profile ->
+                            profiles = profiles.filterNot { it.id == profile.id }
+                            store.saveProfiles(profiles)
+                            if (selectedId == profile.id) {
+                                disconnectAll()
+                                selectedId = profiles.firstOrNull()?.id
+                                store.saveSelectedId(selectedId)
+                            }
+                            appendLog("Removed profile: ${profile.name}")
+                        },
+                        onCreateClick = { openImportDialog(1) },
+                        onImportFileClick = { launchImportFile() }
+                    )
+
+                    Tab.LOGS -> LogsScreen(
+                        logs = logs,
+                        onClear = { logs = listOf("[${timestamp()}] Logs cleared.") }
+                    )
+                }
+            }
+        }
+
+        if (showNetworkDialog) {
+            NetworkSettingsDialog(
+                hotspotEnabled = hotspotEnabled,
+                rootHotspotEnabled = rootHotspotEnabled,
+                httpProxyPort = httpProxyPort,
+                customDns = customDns,
+                onDismiss = { showNetworkDialog = false },
+                onSave = { newHotspot, newRootHotspot, newHttpPort, newDns ->
+                    hotspotEnabled = newHotspot
+                    rootHotspotEnabled = newRootHotspot
+                    httpProxyPort = newHttpPort
+                    customDns = newDns
+                    store.saveHotspotEnabled(newHotspot)
+                    store.saveRootHotspotEnabled(newRootHotspot)
+                    store.saveHttpProxyPort(newHttpPort)
+                    store.saveCustomDns(newDns)
+                    appendLog(
+                        "Pengaturan disimpan -> RootHotspot=${if (newRootHotspot) "ON" else "OFF"}, " +
+                            "ProxyHotspot=${if (newHotspot) "ON (:$newHttpPort)" else "OFF"}, " +
+                            "DNS=${newDns.ifBlank { "Default" }}"
+                    )
+                    Toast.makeText(
+                        context,
+                        "Disimpan! Reconnect VPN jika sedang aktif.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    showNetworkDialog = false
+                }
+            )
+        }
+
+        if (showImportDialog) {
+            ImportConfigDialog(
+                initialMode = dialogInitialTab,
+                editingProfile = editingProfile,
+                onDismiss = {
+                    showImportDialog = false
+                    editingProfile = null
+                },
+                onPickFile = { launchImportFile() },
+                onImportRaw = { raw ->
+                    val result = ConfigParser.parse(raw)
+                    result.onSuccess { profile ->
+                        saveAndSelect(profile)
+                        showImportDialog = false
+                        editingProfile = null
+                    }.onFailure { err ->
+                        appendLog("Import error: ${err.message}")
+                    }
+                    result.exceptionOrNull()?.message
+                },
+                onCreateManualSsh = { profile ->
+                    val existing = editingProfile
+                    if (existing != null) {
+                        val updated = profile.copy(id = existing.id)
+                        profiles = profiles.map { if (it.id == existing.id) updated else it }
+                        selectedId = updated.id
+                        store.saveProfiles(profiles)
+                        store.saveSelectedId(updated.id)
+                        appendLog("Profil diperbarui: ${updated.name} (UDP=${if (updated.udpEnabled) ":${updated.udpgwPort}" else "OFF"})")
+                        Toast.makeText(context, "Profil disimpan: ${updated.name}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        saveAndSelect(profile)
+                    }
+                    showImportDialog = false
+                    editingProfile = null
+                }
+            )
+        }
     }
 }
 
@@ -519,16 +697,28 @@ private fun HomeScreen(
     selectedProfile: TunnelProfile?,
     isConnected: Boolean,
     isConnecting: Boolean,
+    stats: VpnTrafficStats,
     onToggleConnect: () -> Unit,
     onOpenProfiles: () -> Unit,
     recentLogs: List<String>
 ) {
     val badgeText = when {
         isConnecting -> "CONNECTING..."
-        isConnected && selectedProfile?.protocol == TunnelProtocol.SSH -> "VPN ACTIVE · SOCKS5 ${SshTunnelClient.SOCKS_PORT}"
+        isConnected && selectedProfile?.protocol == TunnelProtocol.SSH -> "VPN ACTIVE · ${formatDuration(stats.elapsedSec)}"
         isConnected -> "CONNECTED"
         else -> "DISCONNECTED"
     }
+
+    val haloTransition = rememberInfiniteTransition(label = "orb_halo")
+    val haloAlpha by haloTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "orb_halo_alpha"
+    )
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -538,163 +728,215 @@ private fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp),
+                .padding(top = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = if (isConnected) PureWhite else SurfaceCard,
-                border = BorderStroke(1.dp, if (isConnected || isConnecting) PureWhite else BorderSilver)
+            // Liquid Glass Status Pill
+            Row(
+                modifier = Modifier
+                    .liquidGlass(shape = RoundedCornerShape(999.dp), elevated = isConnected || isConnecting)
+                    .padding(horizontal = 16.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(
+                            color = when {
+                                isConnected -> ConnectedMint
+                                isConnecting -> ConnectingAmber
+                                else -> SilverSubtle
+                            },
+                            shape = CircleShape
+                        )
+                )
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = badgeText,
-                    color = if (isConnected) AmoledBlack else if (isConnecting) PureWhite else SilverMuted,
+                    color = if (isConnected || isConnecting) PureWhite else SilverMuted,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.2.sp,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    letterSpacing = 1.2.sp
                 )
             }
-            Spacer(Modifier.height(34.dp))
 
+            Spacer(Modifier.height(26.dp))
+
+            // Liquid Glass Connect Orb with Halo
             Box(
-                modifier = Modifier
-                    .size(168.dp)
-                    .clip(CircleShape)
-                    .background(if (isConnected) PureWhite else SurfaceCard)
-                    .border(
-                        width = if (isConnected || isConnecting) 2.dp else 1.5.dp,
-                        color = if (isConnected || isConnecting) PureWhite else SilverMuted,
-                        shape = CircleShape
-                    )
-                    .clickable(onClick = onToggleConnect),
+                modifier = Modifier.size(196.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Outlined.PowerSettingsNew,
-                        contentDescription = "Connect",
-                        tint = if (isConnected) AmoledBlack else PureWhite,
-                        modifier = Modifier.size(46.dp)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = if (isConnected || isConnecting) "STOP" else "START",
-                        color = if (isConnected) AmoledBlack else PureWhite,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.6.sp
+                if (isConnected || isConnecting) {
+                    Box(
+                        modifier = Modifier
+                            .size(196.dp)
+                            .alpha(haloAlpha)
+                            .clip(CircleShape)
+                            .border(
+                                width = 1.5.dp,
+                                color = if (isConnected) ConnectedMint else ConnectingAmber,
+                                shape = CircleShape
+                            )
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(
+                                        if (isConnected) Color(0x284ADE80) else Color(0x28FBBF24),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
                     )
                 }
+
+                Box(
+                    modifier = Modifier
+                        .size(164.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isConnected) {
+                                Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFD8D8D8)))
+                            } else {
+                                Brush.verticalGradient(listOf(Color(0x38FFFFFF), Color(0x10FFFFFF)))
+                            }
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            brush = Brush.linearGradient(
+                                if (isConnected) listOf(PureWhite, Color(0xAA4ADE80), PureWhite)
+                                else listOf(GlassBorderTop, GlassBorderMid, GlassBorderBottom)
+                            ),
+                            shape = CircleShape
+                        )
+                        .clickable(onClick = onToggleConnect),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Outlined.PowerSettingsNew,
+                            contentDescription = "Connect",
+                            tint = if (isConnected) AmoledBlack else PureWhite,
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (isConnected || isConnecting) "STOP" else "START",
+                            color = if (isConnected) AmoledBlack else PureWhite,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.8.sp
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.height(14.dp))
+
+            Spacer(Modifier.height(10.dp))
             Text(
-                text = "Stage 3B: SSH + Payload + hev-socks5-tunnel VPN",
-                color = SilverSubtle,
-                fontSize = 11.sp
+                text = if (isConnected) {
+                    "↓ ${formatSpeed(stats.rxBps)}  ·  ↑ ${formatSpeed(stats.txBps)}"
+                } else {
+                    "SSH · Payload · hev-socks5-tunnel"
+                },
+                color = if (isConnected) PureWhite else SilverMuted,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace
             )
         }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Surface(
+            // Active Profile Liquid Glass Card
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onOpenProfiles),
-                shape = RoundedCornerShape(14.dp),
-                color = SurfaceCard,
-                border = BorderStroke(1.dp, BorderSilver)
+                    .liquidGlass(shape = RoundedCornerShape(22.dp))
+                    .clickable(onClick = onOpenProfiles)
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ACTIVE PROFILE",
-                            color = SilverMuted,
-                            fontSize = 10.sp,
-                            letterSpacing = 1.1.sp
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = selectedProfile?.name ?: "Belum ada config dipilih",
-                            color = PureWhite,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = selectedProfile?.let {
-                                if (it.protocol == TunnelProtocol.SSH && it.username.isNotBlank())
-                                    "${it.username}@${it.server}:${it.port}"
-                                else
-                                    "${it.server}:${it.port}"
-                            } ?: "Tap Import untuk tambah SSH atau V2Ray config",
-                            color = SilverMuted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (selectedProfile != null) {
-                        Spacer(Modifier.width(8.dp))
-                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = AmoledBlack,
-                                border = BorderStroke(1.dp, BorderSilver)
-                            ) {
-                                Text(
-                                    text = selectedProfile.protocol.label,
-                                    color = PureWhite,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                            if (selectedProfile.protocol == TunnelProtocol.SSH) {
-                                Text(
-                                    text = selectedProfile.sshMode.label,
-                                    color = SilverMuted,
-                                    fontSize = 10.sp
-                                )
-                            }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ACTIVE PROFILE",
+                        color = SilverSubtle,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.2.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = selectedProfile?.name ?: "Belum ada config dipilih",
+                        color = PureWhite,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = selectedProfile?.let {
+                            if (it.protocol == TunnelProtocol.SSH && it.username.isNotBlank())
+                                "${it.username}@${it.server}:${it.port}"
+                            else
+                                "${it.server}:${it.port}"
+                        } ?: "Tap Import untuk tambah SSH atau file .tks",
+                        color = SilverMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (selectedProfile != null) {
+                    Spacer(Modifier.width(10.dp))
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .liquidGlass(shape = RoundedCornerShape(8.dp), elevated = true)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = selectedProfile.protocol.label,
+                                color = PureWhite,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (selectedProfile.protocol == TunnelProtocol.SSH) {
+                            Text(
+                                text = selectedProfile.sshMode.label,
+                                color = SilverMuted,
+                                fontSize = 10.sp
+                            )
                         }
                     }
                 }
             }
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = SurfaceDark,
-                border = BorderStroke(1.dp, BorderSilver)
+            // Recent Logs Liquid Glass Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlass(shape = RoundedCornerShape(20.dp))
+                    .padding(14.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Text(
+                    text = "RECENT LOGS",
+                    color = SilverSubtle,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.2.sp
+                )
+                Spacer(Modifier.height(6.dp))
+                recentLogs.forEach { line ->
                     Text(
-                        text = "RECENT LOGS",
+                        text = line,
                         color = SilverMuted,
-                        fontSize = 10.sp,
-                        letterSpacing = 1.1.sp
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.height(6.dp))
-                    recentLogs.forEach { line ->
-                        Text(
-                            text = line,
-                            color = SilverMuted,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
         }
@@ -706,6 +948,7 @@ private fun ProfilesScreen(
     profiles: List<TunnelProfile>,
     selectedId: String?,
     onSelect: (TunnelProfile) -> Unit,
+    onEdit: (TunnelProfile) -> Unit,
     onExport: (TunnelProfile) -> Unit,
     onDelete: (TunnelProfile) -> Unit,
     onCreateClick: () -> Unit,
@@ -716,40 +959,54 @@ private fun ProfilesScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Button(
-                onClick = onCreateClick,
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = AmoledBlack),
-                shape = RoundedCornerShape(10.dp)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .liquidGlass(shape = RoundedCornerShape(14.dp), elevated = true)
+                    .clickable(onClick = onCreateClick)
+                    .padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Outlined.Add, contentDescription = null, tint = PureWhite, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Buat Config", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Buat Config", color = PureWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
-            OutlinedButton(
-                onClick = onImportFileClick,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, BorderSilver),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .liquidGlass(shape = RoundedCornerShape(14.dp))
+                    .clickable(onClick = onImportFileClick)
+                    .padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = PureWhite, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Impor File", fontSize = 12.sp)
+                Text("Impor File", color = PureWhite, fontSize = 12.sp)
             }
         }
 
         if (profiles.isEmpty()) {
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("Belum ada profil config", color = PureWhite, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                Text("Buat manual SSH atau impor file .tks / .json", color = SilverMuted, fontSize = 12.sp)
+                Column(
+                    modifier = Modifier
+                        .liquidGlass(shape = RoundedCornerShape(22.dp))
+                        .padding(horizontal = 24.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("Belum ada profil config", color = PureWhite, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Buat manual SSH atau impor file .tks / .json", color = SilverMuted, fontSize = 12.sp)
+                }
             }
         } else {
             LazyColumn(
@@ -758,17 +1015,17 @@ private fun ProfilesScreen(
                 contentPadding = PaddingValues(vertical = 8.dp)
             ) {
                 items(profiles, key = { it.id }) { profile ->
-                val isSelected = profile.id == selectedId
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelect(profile) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = SurfaceCard,
-                    border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) PureWhite else BorderSilver)
-                ) {
+                    val isSelected = profile.id == selectedId
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(
+                                shape = RoundedCornerShape(18.dp),
+                                elevated = isSelected,
+                                borderWidth = if (isSelected) 1.5.dp else 1.dp
+                            )
+                            .clickable { onSelect(profile) }
+                            .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -780,8 +1037,8 @@ private fun ProfilesScreen(
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
                                         .background(
-                                            if (isSelected) PureWhite else AmoledBlack,
-                                            RoundedCornerShape(4.dp)
+                                            if (isSelected) PureWhite else Color(0x28FFFFFF),
+                                            RoundedCornerShape(6.dp)
                                         )
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
@@ -792,7 +1049,7 @@ private fun ProfilesScreen(
                                         color = SilverMuted,
                                         fontSize = 10.sp,
                                         modifier = Modifier
-                                            .border(1.dp, BorderSilver, RoundedCornerShape(4.dp))
+                                            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(6.dp))
                                             .padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
                                 }
@@ -817,6 +1074,13 @@ private fun ProfilesScreen(
                                 fontFamily = FontFamily.Monospace
                             )
                         }
+                        IconButton(onClick = { onEdit(profile) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "Edit Config / Payload",
+                                tint = PureWhite
+                            )
+                        }
                         IconButton(onClick = { onExport(profile) }) {
                             Icon(
                                 imageVector = Icons.Outlined.FileDownload,
@@ -837,7 +1101,6 @@ private fun ProfilesScreen(
         }
     }
 }
-}
 
 @Composable
 private fun LogsScreen(
@@ -853,21 +1116,24 @@ private fun LogsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("SESSION LOGS", color = SilverMuted, fontSize = 11.sp, letterSpacing = 1.2.sp)
-            TextButton(onClick = onClear) {
-                Text("Clear", color = PureWhite, fontSize = 12.sp)
+            Box(
+                modifier = Modifier
+                    .liquidGlassPill()
+                    .clickable(onClick = onClear)
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+            ) {
+                Text("Clear", color = PureWhite, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
         }
-        Surface(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(bottom = 12.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = SurfaceDark,
-            border = BorderStroke(1.dp, BorderSilver)
+                .padding(bottom = 8.dp)
+                .liquidGlass(shape = RoundedCornerShape(20.dp))
         ) {
             LazyColumn(
-                modifier = Modifier.padding(12.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 items(logs) { line ->
@@ -886,6 +1152,7 @@ private fun LogsScreen(
 @Composable
 private fun ImportConfigDialog(
     initialMode: Int = 0,
+    editingProfile: TunnelProfile? = null,
     onDismiss: () -> Unit,
     onPickFile: () -> Unit,
     onImportRaw: (String) -> String?,
@@ -893,27 +1160,32 @@ private fun ImportConfigDialog(
 ) {
     var mode by remember(initialMode) { mutableStateOf(initialMode) }
     var rawText by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var host by remember { mutableStateOf("") }
-    var port by remember { mutableStateOf("443") }
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var sni by remember { mutableStateOf("") }
-    var proxy by remember { mutableStateOf("") }
-    var payload by remember { mutableStateOf("") }
-    var sshMode by remember { mutableStateOf(SshMode.DIRECT_SNI) }
+    var name by remember(editingProfile) { mutableStateOf(editingProfile?.name ?: "") }
+    var host by remember(editingProfile) { mutableStateOf(editingProfile?.server ?: "") }
+    var port by remember(editingProfile) { mutableStateOf(editingProfile?.port?.toString() ?: "443") }
+    var username by remember(editingProfile) { mutableStateOf(editingProfile?.username ?: "") }
+    var password by remember(editingProfile) { mutableStateOf(editingProfile?.password ?: "") }
+    var sni by remember(editingProfile) { mutableStateOf(editingProfile?.sni ?: "") }
+    var proxy by remember(editingProfile) { mutableStateOf(editingProfile?.proxy ?: "") }
+    var payload by remember(editingProfile) { mutableStateOf(editingProfile?.payload ?: "") }
+    var sshMode by remember(editingProfile) { mutableStateOf(editingProfile?.sshMode ?: SshMode.DIRECT_SNI) }
+    var udpEnabled by remember(editingProfile) { mutableStateOf(editingProfile?.udpEnabled ?: true) }
+    var udpgwPort by remember(editingProfile) { mutableStateOf(editingProfile?.udpgwPort?.toString() ?: "7300") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = PureWhite,
-        unfocusedBorderColor = BorderSilver,
+        unfocusedBorderColor = Color(0x38FFFFFF),
         focusedTextColor = PureWhite,
-        unfocusedTextColor = PureWhite
+        unfocusedTextColor = PureWhite,
+        focusedContainerColor = Color(0x14FFFFFF),
+        unfocusedContainerColor = Color(0x0DFFFFFF)
     )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SurfaceCard,
+        containerColor = GlassModalBg,
+        shape = RoundedCornerShape(26.dp),
         title = {
             Column {
                 Text("Tambah Config", color = PureWhite, fontWeight = FontWeight.SemiBold)
@@ -948,19 +1220,22 @@ private fun ImportConfigDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 120.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = fieldColors
                     )
                     Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = onPickFile,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, BorderSilver),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(shape = RoundedCornerShape(12.dp))
+                            .clickable(onClick = onPickFile)
+                            .padding(vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = PureWhite, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Pilih File (.tks / .json)", fontSize = 12.sp)
+                        Text("Pilih File (.tks / .json)", color = PureWhite, fontSize = 12.sp)
                     }
                 } else {
                     Text("Mode Koneksi", color = SilverMuted, fontSize = 11.sp)
@@ -979,13 +1254,13 @@ private fun ImportConfigDialog(
                             )
                         }
                     }
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nama Profil") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nama Profil") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
                     Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(value = host, onValueChange = { host = it; errorMsg = null }, label = { Text("Host / Server") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                    OutlinedTextField(value = host, onValueChange = { host = it; errorMsg = null }, label = { Text("Host / Server") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
                     Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(value = port, onValueChange = { port = it }, label = { Text("Port (443 / 80 / 22)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                    OutlinedTextField(value = port, onValueChange = { port = it }, label = { Text("Port (443 / 80 / 22)") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
                     Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(value = username, onValueChange = { username = it; errorMsg = null }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                    OutlinedTextField(value = username, onValueChange = { username = it; errorMsg = null }, label = { Text("Username") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
                         value = password,
@@ -993,23 +1268,48 @@ private fun ImportConfigDialog(
                         label = { Text("Password") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                         colors = fieldColors
                     )
                     if (sshMode == SshMode.DIRECT_SNI || sshMode == SshMode.PROXY_SNI) {
                         Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(value = sni, onValueChange = { sni = it }, label = { Text("SNI (kosong = pakai host)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                        OutlinedTextField(value = sni, onValueChange = { sni = it }, label = { Text("SNI (kosong = pakai host)") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
                     }
                     if (sshMode == SshMode.PROXY || sshMode == SshMode.PROXY_SNI) {
                         Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(value = proxy, onValueChange = { proxy = it }, label = { Text("Proxy host:port") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                        OutlinedTextField(value = proxy, onValueChange = { proxy = it }, label = { Text("Proxy host:port") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
                         Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(value = payload, onValueChange = { payload = it }, label = { Text("Payload ([crlf], [host], [split])") }, modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp), colors = fieldColors)
+                        OutlinedTextField(value = payload, onValueChange = { payload = it }, label = { Text("Payload ([crlf], [host], [split])") }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp), colors = fieldColors)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("UDP Gaming (BadVPN UDPGW)", color = PureWhite, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text("Aktifkan untuk MLBB / FF / PUBG", color = SilverMuted, fontSize = 10.sp)
+                        }
+                        Switch(checked = udpEnabled, onCheckedChange = { udpEnabled = it })
+                    }
+                    if (udpEnabled) {
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedTextField(
+                            value = udpgwPort,
+                            onValueChange = { udpgwPort = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("UDPGW Port (default 7300)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = fieldColors
+                        )
                     }
                 }
                 if (errorMsg != null) {
                     Spacer(Modifier.height(6.dp))
-                    Text(errorMsg!!, color = Color(0xFFFF8A80), fontSize = 12.sp)
+                    Text(errorMsg!!, color = DangerSoft, fontSize = 12.sp)
                 }
             }
         },
@@ -1038,15 +1338,18 @@ private fun ImportConfigDialog(
                                     proxy = proxy.trim(),
                                     payload = payload.trim(),
                                     useTls = sshMode == SshMode.DIRECT_SNI || sshMode == SshMode.PROXY_SNI,
-                                    sshMode = sshMode
+                                    sshMode = sshMode,
+                                    udpEnabled = udpEnabled,
+                                    udpgwPort = udpgwPort.toIntOrNull()?.coerceIn(1, 65535) ?: 7300
                                 )
                             )
                         }
                     }
                 },
+                shape = RoundedCornerShape(999.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = AmoledBlack)
             ) {
-                Text("Simpan")
+                Text("Simpan", fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
@@ -1075,4 +1378,340 @@ private fun ButterflyEmblem(modifier: Modifier = Modifier) {
         drawPath(leftWing, color = PureWhite, style = Stroke(width = w * 0.06f, cap = StrokeCap.Round))
         drawPath(rightWing, color = PureWhite, style = Stroke(width = w * 0.06f, cap = StrokeCap.Round))
     }
+}
+
+@Composable
+private fun OpticalGlassDraggableNav(
+    activeTab: Tab,
+    onSelectTab: (Tab) -> Unit
+) {
+    val tabs = Tab.entries
+    val density = LocalDensity.current
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableStateOf(tabs.indexOf(activeTab).toFloat()) }
+
+    val targetIndex = if (isDragging) dragFraction else tabs.indexOf(activeTab).toFloat()
+    val animatedIndex by animateFloatAsState(
+        targetValue = targetIndex,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = if (isDragging) Spring.StiffnessHigh else Spring.StiffnessMediumLow
+        ),
+        label = "nav_lens_index"
+    )
+    val lensScaleX by animateFloatAsState(
+        targetValue = if (isDragging) 1.07f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        label = "nav_lens_scale_x"
+    )
+    val lensScaleY by animateFloatAsState(
+        targetValue = if (isDragging) 0.93f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        label = "nav_lens_scale_y"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 22.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+                .liquidGlass(shape = RoundedCornerShape(999.dp), elevated = true, borderWidth = 1.2.dp)
+                .padding(5.dp)
+        ) {
+            val slotWidthPx = with(density) { (maxWidth / tabs.size).toPx() }
+            val maxIndex = (tabs.size - 1).toFloat()
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+                    .pointerInput(tabs.size, slotWidthPx) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                isDragging = true
+                                val frac = (offset.x / slotWidthPx - 0.5f).coerceIn(0f, maxIndex)
+                                dragFraction = frac
+                                onSelectTab(tabs[frac.roundToInt().coerceIn(0, tabs.lastIndex)])
+                            },
+                            onDragEnd = {
+                                val snapped = dragFraction.roundToInt().coerceIn(0, tabs.lastIndex)
+                                onSelectTab(tabs[snapped])
+                                isDragging = false
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val delta = dragAmount / slotWidthPx
+                                val next = (dragFraction + delta).coerceIn(0f, maxIndex)
+                                dragFraction = next
+                                onSelectTab(tabs[next.roundToInt().coerceIn(0, tabs.lastIndex)])
+                            }
+                        )
+                    }
+            ) {
+                // Sliding clear optical meniscus glass droplet lens
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset((animatedIndex * slotWidthPx).roundToInt(), 0) }
+                        .width(maxWidth / tabs.size)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            scaleX = lensScaleX
+                            scaleY = lensScaleY
+                        }
+                        .liquidGlassPill()
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    tabs.forEach { tab ->
+                        val selected = activeTab == tab
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onSelectTab(tab) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = if (selected) PureWhite else SilverMuted,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Text(
+                                text = tab.label,
+                                color = if (selected) PureWhite else SilverMuted,
+                                fontSize = 10.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkSettingsDialog(
+    hotspotEnabled: Boolean,
+    rootHotspotEnabled: Boolean,
+    httpProxyPort: Int,
+    customDns: String,
+    onDismiss: () -> Unit,
+    onSave: (Boolean, Boolean, Int, String) -> Unit
+) {
+    var hsEnabled by remember { mutableStateOf(hotspotEnabled) }
+    var rootHsEnabled by remember { mutableStateOf(rootHotspotEnabled) }
+    var portText by remember { mutableStateOf(httpProxyPort.toString()) }
+    var dnsText by remember { mutableStateOf(customDns) }
+    val detectedIps = remember { LocalHttpProxyServer.getHotspotIps() }
+    val ipDisplay = detectedIps.firstOrNull() ?: "192.168.43.1"
+
+    val dnsPresets = listOf(
+        "Default" to "",
+        "1.1.1.1" to "1.1.1.1",
+        "8.8.8.8" to "8.8.8.8",
+        "9.9.9.9" to "9.9.9.9",
+        "AdGuard" to "94.140.14.14"
+    )
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = Color(0x88FFFFFF),
+        unfocusedBorderColor = Color(0x33FFFFFF),
+        focusedTextColor = PureWhite,
+        unfocusedTextColor = PureWhite,
+        focusedLabelColor = SilverMuted,
+        unfocusedLabelColor = SilverSubtle,
+        cursorColor = PureWhite
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0A0D12),
+        title = {
+            Text(
+                "Hotspot VPN & DNS",
+                color = PureWhite,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 17.sp
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Hotspot VPN Otomatis (Root)", color = PureWhite, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Magisk / KernelSU / APatch — langsung connect tanpa setting proxy",
+                            color = Color(0xFF9CE6FF),
+                            fontSize = 10.sp
+                        )
+                    }
+                    Switch(checked = rootHsEnabled, onCheckedChange = { rootHsEnabled = it })
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Bagikan VPN via Proxy (Non-Root)", color = PureWhite, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Fallback via Proxy HTTP & SOCKS5 manual",
+                            color = SilverMuted,
+                            fontSize = 10.sp
+                        )
+                    }
+                    Switch(checked = hsEnabled, onCheckedChange = { hsEnabled = it })
+                }
+
+                if (hsEnabled) {
+                    OutlinedTextField(
+                        value = portText,
+                        onValueChange = { portText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("HTTP Proxy Port (default 8080)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = fieldColors
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(shape = RoundedCornerShape(14.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            "Cara pakai di HP teman (tersambung Hotspot):",
+                            color = Color(0xFF9CE6FF),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "Wi-Fi → Proxy Manual → Host: $ipDisplay • Port: ${portText.ifBlank { "8080" }}",
+                            color = PureWhite,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            "SOCKS5: $ipDisplay:${SshTunnelClient.SOCKS_PORT}",
+                            color = SilverMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+                Text("Custom DNS", color = PureWhite, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    dnsPresets.take(3).forEach { (label, ip) ->
+                        val active = dnsText.trim() == ip
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (active) Color(0x3338F2A2) else Color(0x14FFFFFF))
+                                .border(
+                                    1.dp,
+                                    if (active) Color(0xFF38F2A2) else Color(0x28FFFFFF),
+                                    RoundedCornerShape(999.dp)
+                                )
+                                .clickable { dnsText = ip }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, color = PureWhite, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    dnsPresets.drop(3).forEach { (label, ip) ->
+                        val active = dnsText.trim() == ip
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (active) Color(0x3338F2A2) else Color(0x14FFFFFF))
+                                .border(
+                                    1.dp,
+                                    if (active) Color(0xFF38F2A2) else Color(0x28FFFFFF),
+                                    RoundedCornerShape(999.dp)
+                                )
+                                .clickable { dnsText = ip }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, color = PureWhite, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = dnsText,
+                    onValueChange = { dnsText = it.trim() },
+                    label = { Text("IP DNS Custom (kosong = default)") },
+                    placeholder = { Text("Contoh: 1.1.1.1") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = fieldColors
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal", color = SilverMuted)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val safePort = portText.toIntOrNull()?.coerceIn(1024, 65535) ?: 8080
+                    onSave(hsEnabled, rootHsEnabled, safePort, dnsText.trim())
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF38F2A2),
+                    contentColor = Color.Black
+                )
+            ) {
+                Text("Simpan", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
 }

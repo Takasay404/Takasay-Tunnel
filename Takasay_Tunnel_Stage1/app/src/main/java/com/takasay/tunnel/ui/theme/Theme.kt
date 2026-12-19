@@ -10,8 +10,22 @@ val SurfaceDark = Color(0xFF0D0D0D)
 val SurfaceCard = Color(0xFF141414)
 val BorderSilver = Color(0xFF2B2B2B)
 val PureWhite = Color(0xFFFFFFFF)
-val SilverMuted = Color(0xFFA0A0A0)
-val SilverSubtle = Color(0xFF5A5A5A)
+val SilverMuted = Color(0xFFB4B4B4)
+val SilverSubtle = Color(0xFF707070)
+
+// Liquid Glass design tokens
+val GlassFillTop = Color(0x28FFFFFF)
+val GlassFillBottom = Color(0x0DFFFFFF)
+val GlassFillStrongTop = Color(0x40FFFFFF)
+val GlassFillStrongBottom = Color(0x18FFFFFF)
+val GlassBorderTop = Color(0x66FFFFFF)
+val GlassBorderMid = Color(0x22FFFFFF)
+val GlassBorderBottom = Color(0x14FFFFFF)
+val GlassModalBg = Color(0xE0111111)
+val IslandSurface = Color(0xEB0A0A0A)
+val ConnectedMint = Color(0xFF4ADE80)
+val ConnectingAmber = Color(0xFFFBBF24)
+val DangerSoft = Color(0xFFFF6B6B)
 
 private val TakasayColorScheme = darkColorScheme(
     primary = PureWhite,

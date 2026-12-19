@@ -12,10 +12,11 @@ class SshTunnelClient(
 ) {
     private var session: Session? = null
     private var socksServer: LocalSocks5Server? = null
+    private var httpProxyServer: LocalHttpProxyServer? = null
     private var workerThread: Thread? = null
     private val cancelled = AtomicBoolean(false)
 
-    fun connect(profile: TunnelProfile) {
+    fun connect(profile: TunnelProfile, hotspotEnabled: Boolean = false, httpProxyPort: Int = HTTP_PROXY_PORT) {
         disconnect()
         cancelled.set(false)
 
@@ -42,9 +43,18 @@ class SshTunnelClient(
                 }
 
                 session = s
-                val socks = LocalSocks5Server(s, SOCKS_PORT, onLog)
+                val bindHost = if (hotspotEnabled) "0.0.0.0" else "127.0.0.1"
+                val socks = LocalSocks5Server(s, SOCKS_PORT, bindHost, profile.udpEnabled, profile.udpgwPort, onLog)
                 socks.start()
                 socksServer = socks
+                if (hotspotEnabled) {
+                    val hp = LocalHttpProxyServer(s, httpProxyPort, "0.0.0.0", onLog)
+                    hp.start()
+                    httpProxyServer = hp
+                    val ips = LocalHttpProxyServer.getHotspotIps()
+                    val ipHint = ips.firstOrNull() ?: "192.168.43.1"
+                    onLog("Hotspot Share ON -> Proxy HP teman: $ipHint:$httpProxyPort (SOCKS5 :$SOCKS_PORT)")
+                }
 
                 onLog("SSH authenticated! Server: ${s.serverVersion}")
                 onLog("SOCKS5 ready at 127.0.0.1:$SOCKS_PORT — starting tun2socks...")
@@ -77,5 +87,6 @@ class SshTunnelClient(
 
     companion object {
         const val SOCKS_PORT = 10808
+        const val HTTP_PROXY_PORT = 8080
     }
 }

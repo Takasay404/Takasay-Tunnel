@@ -37,7 +37,9 @@ class ProfileStore(context: Context) {
                             proxy = obj.optString("proxy", ""),
                             payload = obj.optString("payload", ""),
                             useTls = obj.optBoolean("useTls", false),
-                            sshMode = mode
+                            sshMode = mode,
+                            udpEnabled = obj.optBoolean("udpEnabled", true),
+                            udpgwPort = obj.optInt("udpgwPort", 7300)
                         )
                     )
                 }
@@ -64,6 +66,8 @@ class ProfileStore(context: Context) {
                 .put("payload", p.payload)
                 .put("useTls", p.useTls)
                 .put("sshMode", p.sshMode.name)
+                .put("udpEnabled", p.udpEnabled)
+                .put("udpgwPort", p.udpgwPort)
             array.put(obj)
         }
         prefs.edit().putString(KEY_PROFILES, array.toString()).apply()
@@ -75,8 +79,31 @@ class ProfileStore(context: Context) {
         prefs.edit().putString(KEY_SELECTED_ID, id).apply()
     }
 
+    fun loadHotspotEnabled(): Boolean = prefs.getBoolean(KEY_HOTSPOT_ENABLED, false)
+    fun loadRootHotspotEnabled(): Boolean = prefs.getBoolean(KEY_ROOT_HOTSPOT_ENABLED, false)
+    fun saveRootHotspotEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ROOT_HOTSPOT_ENABLED, enabled).apply()
+    }
+    fun saveHotspotEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HOTSPOT_ENABLED, enabled).apply()
+    }
+
+    fun loadHttpProxyPort(): Int = prefs.getInt(KEY_HTTP_PROXY_PORT, 8080)
+    fun saveHttpProxyPort(port: Int) {
+        prefs.edit().putInt(KEY_HTTP_PROXY_PORT, port).apply()
+    }
+
+    fun loadCustomDns(): String = prefs.getString(KEY_CUSTOM_DNS, "") ?: ""
+    fun saveCustomDns(dns: String) {
+        prefs.edit().putString(KEY_CUSTOM_DNS, dns.trim()).apply()
+    }
+
     companion object {
         private const val KEY_PROFILES = "profiles_json"
         private const val KEY_SELECTED_ID = "selected_profile_id"
+        private const val KEY_HOTSPOT_ENABLED = "hotspot_enabled"
+        private const val KEY_ROOT_HOTSPOT_ENABLED = "root_hotspot_enabled"
+        private const val KEY_HTTP_PROXY_PORT = "http_proxy_port"
+        private const val KEY_CUSTOM_DNS = "custom_dns"
     }
 }
