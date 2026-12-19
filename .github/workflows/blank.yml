@@ -33,8 +33,4 @@ jobs:
         with:
           name: Takasay-Tunnel-debug-apk
           path: Takasay_Tunnel_Stage1/app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30# This is a basic workflow to help you get started with Actions
-
-
-          echo Add other actions to build,
-          echo test, and deploy your project.
+          retention-days: 30
