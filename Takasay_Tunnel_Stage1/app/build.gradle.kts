@@ -11,8 +11,8 @@ android {
         applicationId = "com.takasay.tunnel"
         minSdk = 30
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.4.4-root-hotspot"
+        versionCode = 13
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

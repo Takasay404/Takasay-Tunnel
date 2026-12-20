@@ -47,6 +47,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -185,7 +192,7 @@ fun TakasayTunnelApp(
     var logs by remember {
         mutableStateOf(
             listOf(
-                "[${timestamp()}] Takasay Tunnel v1.4.4 Root Hotspot ready.",
+                "[${timestamp()}] Takasay Tunnel v1.5.0 ready.",
                 "[${timestamp()}] Engine: SSH + Payload -> SOCKS5 (127.0.0.1:${SshTunnelClient.SOCKS_PORT}) -> tun0",
                 "[${timestamp()}] Mendukung file .tks, paste JSON SSH, dan Dynamic Island VPN."
             )
@@ -442,12 +449,7 @@ fun TakasayTunnelApp(
             .fillMaxSize()
             .background(AmoledBlack)
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.app_bg),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        // Pure solid AMOLED black (#000000) for minimal overhead
 
         Scaffold(
             containerColor = Color.Transparent,
@@ -460,21 +462,7 @@ fun TakasayTunnelApp(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Dynamic Island VPN Pill (muncul otomatis saat Connecting / Connected)
-                    DynamicIslandBanner(
-                        visible = isConnecting || isConnected,
-                        isConnecting = isConnecting,
-                        profileName = selectedProfile?.name ?: "Takasay Tunnel",
-                        profileSubtitle = selectedProfile?.let { "${it.server}:${it.port}" } ?: "127.0.0.1:${SshTunnelClient.SOCKS_PORT}",
-                        modeBadge = selectedProfile?.let {
-                            if (it.protocol == TunnelProtocol.SSH) "${it.protocol.label} · ${it.sshMode.label}"
-                            else it.protocol.label
-                        } ?: "SSH",
-                        stats = trafficStats,
-                        expanded = islandExpanded,
-                        onToggleExpand = { islandExpanded = !islandExpanded },
-                        onDisconnect = { disconnectAll() }
-                    )
+                    // Dynamic Island removed per v1.5.0
 
                     // Liquid Glass Top Header
                     Row(
@@ -520,7 +508,7 @@ fun TakasayTunnelApp(
                             Icon(
                                 Icons.Outlined.WifiTethering,
                                 contentDescription = "Hotspot & DNS",
-                                tint = if (hotspotEnabled || rootHotspotEnabled || customDns.isNotBlank()) Color(0xFF38F2A2) else PureWhite,
+                                tint = PureWhite,
                                 modifier = Modifier.size(15.dp)
                             )
                             Spacer(Modifier.width(4.dp))
@@ -791,19 +779,13 @@ private fun HomeScreen(
 
                 Box(
                     modifier = Modifier
-                        .size(164.dp)
+                        .size(168.dp)
                         .clip(CircleShape)
-                        .background(
-                            if (isConnected) {
-                                Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFD8D8D8)))
-                            } else {
-                                Brush.verticalGradient(listOf(Color(0x38FFFFFF), Color(0x10FFFFFF)))
-                            }
-                        )
+                        .background(Color(0xFF0A0A0A))
                         .border(
-                            width = 1.5.dp,
+                            width = if (isConnected) 2.2.dp else 1.5.dp,
                             brush = Brush.linearGradient(
-                                if (isConnected) listOf(PureWhite, Color(0xAA4ADE80), PureWhite)
+                                if (isConnected) listOf(PureWhite, Color(0xFFC0C0C0), PureWhite)
                                 else listOf(GlassBorderTop, GlassBorderMid, GlassBorderBottom)
                             ),
                             shape = CircleShape
@@ -812,17 +794,16 @@ private fun HomeScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Outlined.PowerSettingsNew,
-                            contentDescription = "Connect",
-                            tint = if (isConnected) AmoledBlack else PureWhite,
-                            modifier = Modifier.size(48.dp)
+                        Image(
+                            painter = painterResource(id = R.mipmap.ic_launcher_foreground),
+                            contentDescription = "Takasay Logo",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(102.dp)
                         )
-                        Spacer(Modifier.height(6.dp))
                         Text(
                             text = if (isConnected || isConnecting) "STOP" else "START",
-                            color = if (isConnected) AmoledBlack else PureWhite,
-                            fontSize = 13.sp,
+                            color = PureWhite,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.8.sp
                         )
@@ -841,6 +822,38 @@ private fun HomeScreen(
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace
             )
+            val ctxBg = LocalContext.current
+            val pmBg = remember(ctxBg) { ctxBg.getSystemService(PowerManager::class.java) }
+            var bgAllowed by remember {
+                mutableStateOf(pmBg?.isIgnoringBatteryOptimizations(ctxBg.packageName) ?: false)
+            }
+            LaunchedEffect(isConnected, isConnecting) {
+                bgAllowed = pmBg?.isIgnoringBatteryOptimizations(ctxBg.packageName) ?: false
+            }
+            Spacer(Modifier.height(12.dp))
+            Box(
+                modifier = Modifier
+                    .liquidGlassPill()
+                    .clickable {
+                        val pkg = ctxBg.packageName
+                        val reqIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:$pkg")
+                        }
+                        runCatching { ctxBg.startActivity(reqIntent) }.onFailure {
+                            runCatching {
+                                ctxBg.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = if (bgAllowed) "Latar Belakang: Diizinkan" else "Izinkan Berjalan di Latar Belakang",
+                    color = if (bgAllowed) SilverMuted else PureWhite,
+                    fontSize = 11.sp,
+                    fontWeight = if (bgAllowed) FontWeight.Normal else FontWeight.SemiBold
+                )
+            }
         }
 
         Column(
@@ -1102,11 +1115,72 @@ private fun ProfilesScreen(
     }
 }
 
+private fun colorizeLogLine(line: String): AnnotatedString {
+    val lower = line.lowercase()
+    val isError = lower.contains("error") || lower.contains("gagal") || lower.contains("failed") ||
+        lower.contains("exception") || lower.contains("timeout") || lower.contains("refused")
+    val isSuccess = lower.contains("authenticated") || lower.contains("aktif") || lower.contains("ready") ||
+        lower.contains("berhasil") || lower.contains("handshake ok") || lower.contains("disimpan") ||
+        lower.contains("connected")
+    val isWarn = lower.contains("warn") || lower.contains("berhenti") || lower.contains("stopped") ||
+        lower.contains("ditutup") || lower.contains("tidak")
+
+    val bodyColor = when {
+        isError -> Color(0xFFFF7B72)     // Coral red (errors)
+        isSuccess -> Color(0xFF56D4DD)   // Cyan (OK / active)
+        isWarn -> Color(0xFFE3B341)      // Amber (warnings / stopped)
+        else -> Color(0xFFC9D1D9)        // Crisp code gray
+    }
+
+    return buildAnnotatedString {
+        val tsEnd = line.indexOf(']')
+        val restStart = if (line.startsWith("[") && tsEnd in 1..12) {
+            withStyle(SpanStyle(color = Color(0xFF6E7681))) {
+                append(line.substring(0, tsEnd + 1))
+            }
+            tsEnd + 1
+        } else 0
+
+        val rest = line.substring(restStart)
+        val tagRegex = Regex("\\[[^\\]]+\\]|\\b(SSH|VPN|DNS|SOCKS5|UDPGW|TLS|SNI|Proxy|Hotspot|tun0|mapdns|hev-socks5-tunnel)\\b|\\b\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d+)?\\b|:\\d+")
+        var cursor = 0
+        for (m in tagRegex.findAll(rest)) {
+            if (m.range.first > cursor) {
+                withStyle(SpanStyle(color = bodyColor)) {
+                    append(rest.substring(cursor, m.range.first))
+                }
+            }
+            val token = m.value
+            val tokenColor = when {
+                token.startsWith("[") -> Color(0xFFD2A8FF) // Purple tags
+                token[0].isDigit() || token.startsWith(":") -> Color(0xFFFFA657) // Orange IP/ports
+                else -> Color(0xFF79C0FF) // Sky blue protocol keywords
+            }
+            withStyle(SpanStyle(color = tokenColor, fontWeight = FontWeight.Medium)) {
+                append(token)
+            }
+            cursor = m.range.last + 1
+        }
+        if (cursor < rest.length) {
+            withStyle(SpanStyle(color = bodyColor)) {
+                append(rest.substring(cursor))
+            }
+        }
+    }
+}
+
 @Composable
 private fun LogsScreen(
     logs: List<String>,
     onClear: () -> Unit
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(logs.size) {
+        if (logs.isNotEmpty()) {
+            listState.animateScrollToItem(logs.lastIndex)
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -1133,14 +1207,17 @@ private fun LogsScreen(
                 .liquidGlass(shape = RoundedCornerShape(20.dp))
         ) {
             LazyColumn(
-                modifier = Modifier.padding(14.dp),
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 items(logs) { line ->
                     Text(
-                        text = line,
-                        color = SilverMuted,
+                        text = colorizeLogLine(line),
                         fontSize = 11.sp,
+                        lineHeight = 15.sp,
                         fontFamily = FontFamily.Monospace
                     )
                 }

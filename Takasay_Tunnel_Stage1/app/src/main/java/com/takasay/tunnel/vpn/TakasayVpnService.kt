@@ -6,9 +6,13 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Typeface
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.StyleSpan
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.takasay.tunnel.MainActivity
@@ -38,7 +42,7 @@ class TakasayVpnService : VpnService() {
                 val socksPort = intent?.getIntExtra(EXTRA_SOCKS_PORT, 10808) ?: 10808
                 val customDns = intent?.getStringExtra(EXTRA_DNS_SERVER)?.trim().orEmpty()
                 val rootHotspot = intent?.getBooleanExtra(EXTRA_ROOT_HOTSPOT, false) ?: false
-                startForegroundWithNotification(socksPort)
+                startForegroundWithNotification()
                 startVpn(socksPort, customDns, rootHotspot)
             }
         }
@@ -54,17 +58,16 @@ class TakasayVpnService : VpnService() {
             .setMtu(HevConfigWriter.TUN_MTU)
             .addAddress(HevConfigWriter.TUN_IPV4, 30)
             .addRoute("0.0.0.0", 0)
-            .apply {
-                val validDns = customDns.takeIf { it.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) }
-                if (validDns != null) {
-                    addDnsServer(validDns)
-                    emitLog("Custom DNS aktif: $validDns")
-                } else {
-                    addDnsServer(HevConfigWriter.DNS_VIRTUAL_IP)
-                }
-            }
+            // Always route DNS through mapdns virtual IP so domain resolution works over TCP SOCKS5
+            // even when UDPGW is unavailable on the SSH server (prevents "connected but no internet").
+            .addDnsServer(HevConfigWriter.DNS_VIRTUAL_IP)
+            .setMetered(false)
 
-        // Extra safeguard against routing loops: exclude self from tun0
+        if (customDns.isNotBlank()) {
+            emitLog("DNS mode: mapdns (${HevConfigWriter.DNS_VIRTUAL_IP}) aktif — mencegah DNS macet pada server tanpa UDPGW")
+        }
+
+        // Exclude self from tun0 to prevent routing loops
         runCatching { builder.addDisallowedApplication(packageName) }
 
         val pfd = try {
@@ -144,7 +147,7 @@ class TakasayVpnService : VpnService() {
         }
     }
 
-    private fun startForegroundWithNotification(socksPort: Int) {
+    private fun startForegroundWithNotification() {
         ensureChannel()
 
         val openIntent = Intent(this, MainActivity::class.java).apply {
@@ -167,9 +170,13 @@ class TakasayVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val boldStatus = SpannableString("Males Ribet").apply {
+            setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Takasay Tunnel")
-            .setContentText("VPN aktif (tun0 -> SOCKS5 127.0.0.1:$socksPort)")
+            .setContentText(boldStatus)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentIntent(openPending)
             .setOngoing(true)

@@ -1,15 +1,18 @@
-# Takasay Tunnel (Stage 3B)
+# Takasay Tunnel v1.5.0
 
-Update **Stage 3B** untuk repo `Takasay404/Takasay-Tunnel` — sekarang sudah menjadi **VPN penuh seluruh HP** (`tun0` → `hev-socks5-tunnel` → `127.0.0.1:10808` → SSH `direct-tcpip`).
+Aplikasi VPN & SSH Tunnel Android **Kotlin + Jetpack Compose** dengan tema **Pure AMOLED `#000000`** ringan, **hev-socks5-tunnel**, **Root Hotspot Router**, dan ekosistem config **`.tks`**.
 
-## Baru di Stage 3B
-- **Full System-Wide VPN (`TakasayVpnService`):** membuat interface `tun0` (`198.18.0.1/30`, MTU `1500`) dan menghubungkannya ke `hev-socks5-tunnel` dengan `mapdns` (`198.18.0.2`).
-- **Anti Routing Loop (`protectSocket`):** seluruh socket SSH/Proxy/TLS di `TakasaySocketFactory` otomatis diproteksi lewat `VpnService.protect()` + `addDisallowedApplication(packageName)`.
-- **Smart JSON SSH Parser (`ConfigParser`):** paste JSON yang berisi `host`, `port`, `username`, `password`, `mode`, `proxy`, `sni`, dan `payload` langsung terbaca sebagai profil **`SSH`** (tidak lagi jatuh ke `json-config` preview).
-- **Auto-bundle `hev-socks5-tunnel.aar`:** workflow `.github/workflows/blank.yml` otomatis mengunduh AAR resmi terbaru dari `heiher/hev-socks5-tunnel` saat build di GitHub Actions (`arm64-v8a` & `armeabi-v7a`).
-- **Izin VPN & Notifikasi:** `MainActivity` otomatis meminta izin VPN (`VpnService.prepare`) sebelum menyambungkan SSH + `tun2socks`, dan tombol **`Putus`** di notifikasi ikut memutuskan sesi SSH.
-
-## Cara Update
-1. Ekstrak `Takasay-Tunnel-Stage3B.zip`.
-2. Timpa isi folder `Takasay_Tunnel_Stage1/`, `.github/workflows/blank.yml`, dan `README.md` di repo `Takasay404/Takasay-Tunnel` (branch `main`).
-3. Tunggu **Actions** hijau, lalu unduh **`Takasay-Tunnel-debug-apk`**.
+## Perubahan v1.5.0
+- **Perbaikan koneksi semua aplikasi & "connected tanpa internet":**
+  - `mapdns` dipindah dari `240.0.0.0/4` ke **`198.18.0.0/15`** (RFC 2544) agar tidak ditolak aplikasi modern (Chrome, YouTube, Play Store, game, dll.).
+  - DNS selalu diarahkan lewat `mapdns` (`10.0.0.1`) dan `setMetered(false)` agar resolusi domain tetap jalan meski server SSH tidak mengaktifkan UDPGW.
+  - Menambahkan **SSH keepalive** (`serverAliveInterval = 15000`, `countMax = 3`) + perbaikan kebocoran `httpProxyServer` saat `disconnect()`.
+  - `LocalSocks5Server` beralih ke `Executors.newCachedThreadPool()`, backlog `256`, `reuseAddress`, `tcpNoDelay`, dan `keepAlive`.
+  - Buffer & timeout `hev-socks5-tunnel` diperbesar (`tcp-buffer-size: 131072`, `connect-timeout: 15000`, `read-write-timeout: 120000`).
+- **UI ringan & sesuai brand Takasay:**
+  - Background diganti **hitam polos `#000000`** (hapus rendering `app_bg.png`).
+  - **Dynamic Island dihapus**.
+  - Bulatan putih **START** diganti dengan **logo Takasay** (`ic_launcher_foreground`) di dalam lingkaran gelap monokrom.
+  - Notifikasi disederhanakan: tulisan **"VPN aktif"** dihapus dan diganti **`Males Ribet`** (font **tebal/bold**).
+- **Logs lebih nyaman:** auto-scroll ke baris terbaru di paling bawah + **coloring ala kode** (timestamp, tag, keyword protokol, IP/port, sukses, peringatan, error).
+- **Izin berjalan di latar belakang:** tombol langsung untuk meminta pengecualian optimasi baterai (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) agar aplikasi tidak mudah dihentikan sistem.

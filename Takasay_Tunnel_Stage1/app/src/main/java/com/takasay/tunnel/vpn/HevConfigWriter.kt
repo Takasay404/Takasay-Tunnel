@@ -5,10 +5,9 @@ import java.io.File
 
 object HevConfigWriter {
 
-    const val TUN_IPV4 = "198.18.0.1"
-    const val TUN_IPV6 = "fc00::1"
+    const val TUN_IPV4 = "10.0.0.2"
+    const val DNS_VIRTUAL_IP = "10.0.0.1"
     const val TUN_MTU = 1500
-    const val DNS_VIRTUAL_IP = "198.18.0.2"
 
     fun write(
         context: Context,
@@ -21,7 +20,6 @@ object HevConfigWriter {
               mtu: $TUN_MTU
               multi-queue: false
               ipv4: $TUN_IPV4
-              ipv6: '$TUN_IPV6'
 
             socks5:
               port: $socksPort
@@ -31,15 +29,15 @@ object HevConfigWriter {
             mapdns:
               address: $DNS_VIRTUAL_IP
               port: 53
-              network: 240.0.0.0
-              netmask: 240.0.0.0
+              network: 198.18.0.0
+              netmask: 255.254.0.0
               cache-size: 10000
 
             misc:
-              task-stack-size: 86016
-              tcp-buffer-size: 65536
-              connect-timeout: 5000
-              read-write-timeout: 60000
+              task-stack-size: 131072
+              tcp-buffer-size: 131072
+              connect-timeout: 15000
+              read-write-timeout: 120000
               log-level: warn
         """.trimIndent()
 

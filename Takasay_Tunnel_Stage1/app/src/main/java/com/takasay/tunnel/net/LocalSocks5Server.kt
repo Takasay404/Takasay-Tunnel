@@ -12,6 +12,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -31,18 +32,19 @@ class LocalSocks5Server(
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private val running = AtomicBoolean(false)
+    private val executor = Executors.newCachedThreadPool()
 
     fun start() {
         if (running.getAndSet(true)) return
         acceptThread = Thread {
             try {
-                val ss = ServerSocket(port, 50, InetAddress.getByName(bindHost))
+                val ss = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(InetAddress.getByName(bindHost), port), 256) }
                 serverSocket = ss
                 val udpInfo = if (udpEnabled) " + UDPGW(:$udpgwPort)" else " (TCP only)"
                 onLog("Local SOCKS5 listening on $bindHost:$port$udpInfo")
                 while (running.get() && !ss.isClosed) {
                     val client = ss.accept()
-                    Thread { handleClient(client) }.start()
+                    executor.submit { handleClient(client) }
                 }
             } catch (e: Exception) {
                 if (running.get()) {
@@ -67,6 +69,8 @@ class LocalSocks5Server(
         var channel: ChannelDirectTCPIP? = null
         try {
             client.soTimeout = 15000
+            client.tcpNoDelay = true
+            client.keepAlive = true
             val cIn = client.getInputStream()
             val cOut = client.getOutputStream()
 
@@ -122,10 +126,10 @@ class LocalSocks5Server(
             cOut.flush()
             client.soTimeout = 0
 
-            val t1 = Thread { pipe(cIn, chOut) }
-            t1.start()
+            val t1 = executor.submit { pipe(cIn, chOut) }
             pipe(chIn, cOut)
-            t1.join(500)
+            runCatching { client.shutdownOutput() }
+            t1.cancel(true)
         } catch (_: Exception) {
         } finally {
             try { channel?.disconnect() } catch (_: Exception) {}

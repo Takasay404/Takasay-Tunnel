@@ -34,6 +34,9 @@ class SshTunnelClient(
                     put("PreferredAuthentications", "password,keyboard-interactive")
                 }
                 s.setConfig(config)
+                // KeepAlive prevents silent mobile NAT drops ("connected but no internet")
+                s.serverAliveInterval = 15000
+                s.serverAliveCountMax = 3
                 s.timeout = 15000
                 s.connect(15000)
 
@@ -70,6 +73,11 @@ class SshTunnelClient(
 
     fun disconnect() {
         cancelled.set(true)
+        try {
+            httpProxyServer?.stop()
+        } catch (_: Exception) {
+        }
+        httpProxyServer = null
         try {
             socksServer?.stop()
         } catch (_: Exception) {
