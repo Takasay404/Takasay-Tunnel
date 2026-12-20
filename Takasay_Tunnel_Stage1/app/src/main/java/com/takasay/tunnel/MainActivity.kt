@@ -192,7 +192,7 @@ fun TakasayTunnelApp(
     var logs by remember {
         mutableStateOf(
             listOf(
-                "[${timestamp()}] Takasay X v1.6.0 ready.",
+                "[${timestamp()}] Takasay X v1.6.1 ready.",
                 "[${timestamp()}] Engine: SSH + Payload -> SOCKS5 (127.0.0.1:${SshTunnelClient.SOCKS_PORT}) -> tun0",
                 "[${timestamp()}] Mendukung file .tks, paste JSON SSH, dan Dynamic Island VPN."
             )
@@ -512,7 +512,7 @@ fun TakasayTunnelApp(
                                     letterSpacing = 1.6.sp
                                 )
                                 Text(
-                                    text = "v1.6.0",
+                                    text = "v1.6.1",
                                     color = SilverMuted,
                                     fontSize = 10.sp
                                 )
