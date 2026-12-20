@@ -1,0 +1,62 @@
+name: Build Takasay X APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Cache hev-socks5-tunnel AAR
+        id: cache-hev
+        uses: actions/cache@v4
+        with:
+          path: Takasay_Tunnel_Stage1/app/libs/hev-socks5-tunnel.aar
+          key: hev-socks5-tunnel-aar-v2
+
+      - name: Download hev-socks5-tunnel AAR
+        if: steps.cache-hev.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p Takasay_Tunnel_Stage1/app/libs
+          AAR_URL=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/heiher/hev-socks5-tunnel/releases/latest \
+            | python3 -c "import sys, json; assets = json.load(sys.stdin).get('assets', []); print(next((a['browser_download_url'] for a in assets if a['name'].endswith('.aar')), ''))")
+          if [ -z "$AAR_URL" ]; then
+            echo "ERROR: Could not find .aar asset in heiher/hev-socks5-tunnel latest release."
+            exit 1
+          fi
+          echo "Downloading: $AAR_URL"
+          curl -fSL -o Takasay_Tunnel_Stage1/app/libs/hev-socks5-tunnel.aar "$AAR_URL"
+          ls -lh Takasay_Tunnel_Stage1/app/libs/hev-socks5-tunnel.aar
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        working-directory: Takasay_Tunnel_Stage1
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Takasay-X-debug-apk
+          path: Takasay_Tunnel_Stage1/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

@@ -1,0 +1,2 @@
+-keep class com.takasay.tunnel.model.** { *; }
+-keep class com.jcraft.jsch.** { *; }

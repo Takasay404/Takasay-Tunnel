@@ -1,10 +1,16 @@
-# Takasay X v1.6.0
+# Takasay Tunnel (Stage 1)
 
-Aplikasi VPN & SSH Tunnel Android **Kotlin + Jetpack Compose** dengan tema **Pure AMOLED `#000000`**, **hev-socks5-tunnel**, **Root Hotspot Router**, dan format config **`.tks`**.
+Aplikasi Android **Kotlin + Jetpack Compose** dengan tema **AMOLED Black (`#000000`)** + aksen putih/silver monokrom dan emblem kupu-kupu Takasay.
 
-## Perubahan v1.6.0
-- **Rebrand penuh ke `Takasay X`** (nama aplikasi, header, notifikasi, sesi VPN, workflow GitHub Actions).
-- **Logo aplikasi baru** (kupu-kupu **T-X** putih di atas `#000000`) terpasang di seluruh ikon launcher (`mdpi` s.d. `xxxhdpi` + adaptive foreground), header, dan tombol **START**.
-- **UI lebih bersih:** tulisan `Liquid Glass VPN` dan pill `Latar Belakang: Diizinkan` di layar Home dihapus.
-- **Izin latar belakang otomatis:** diminta sekali saat pertama kali aplikasi dibuka (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`).
-- **`RECENT LOGS` di Home** sekarang memakai pewarnaan sintaks (`colorizeLogLine`) yang sama persis dengan tab **Logs**.
+## Fitur Stage 1
+- UI utama AMOLED minimalis (Home, Profiles, Logs)
+- Parser & penyimpanan lokal config: `vless://`, `vmess://`, `trojan://`, `ss://`, dan `.json`
+- Workflow **GitHub Actions** (`.github/workflows/build-apk.yml`) untuk build `.apk` otomatis di cloud
+
+> **Catatan:** Stage 1 fokus pada UI, parser config, dan pipeline build APK. Mesin VPN nyata (`VpnService` + core `sing-box` / `xray`) disiapkan untuk Stage 2.
+
+## Cara Build APK di GitHub Actions
+1. Buat repository baru di GitHub (mis. `Takasay-Tunnel`).
+2. Ekstrak seluruh isi ZIP ini lalu upload/push ke branch `main` (pastikan folder `.github/workflows/build-apk.yml` ikut ter-upload).
+3. Buka tab **Actions** → pilih **Build Takasay Tunnel APK** (berjalan otomatis saat push, atau klik *Run workflow*).
+4. Setelah hijau/selesai, unduh **`Takasay-Tunnel-debug-apk`** di bagian **Artifacts**, ekstrak, lalu install `app-debug.apk`.
