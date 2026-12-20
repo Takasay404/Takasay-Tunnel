@@ -192,7 +192,7 @@ fun TakasayTunnelApp(
     var logs by remember {
         mutableStateOf(
             listOf(
-                "[${timestamp()}] Takasay Tunnel v1.5.0 ready.",
+                "[${timestamp()}] Takasay X v1.6.0 ready.",
                 "[${timestamp()}] Engine: SSH + Payload -> SOCKS5 (127.0.0.1:${SshTunnelClient.SOCKS_PORT}) -> tun0",
                 "[${timestamp()}] Mendukung file .tks, paste JSON SSH, dan Dynamic Island VPN."
             )
@@ -433,6 +433,26 @@ fun TakasayTunnelApp(
         }
     }
 
+    // Request "Allow running in background" automatically on first app launch
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("takasay_x_prefs", android.content.Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("asked_bg_opt_once", false)) {
+            prefs.edit().putBoolean("asked_bg_opt_once", true).apply()
+            val pm = context.getSystemService(PowerManager::class.java)
+            val alreadyIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+            if (!alreadyIgnored) {
+                val reqIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+                runCatching { context.startActivity(reqIntent) }.onFailure {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }
+                }
+            }
+        }
+    }
+
     val selectedProfile = profiles.firstOrNull { it.id == selectedId }
 
     fun saveAndSelect(profile: TunnelProfile) {
@@ -480,19 +500,19 @@ fun TakasayTunnelApp(
                                     .liquidGlass(shape = CircleShape, elevated = true),
                                 contentAlignment = Alignment.Center
                             ) {
-                                ButterflyEmblem(modifier = Modifier.size(20.dp))
+                                Image(painter = painterResource(id = R.mipmap.ic_launcher_foreground), contentDescription = "Takasay X", contentScale = ContentScale.Fit, modifier = Modifier.size(26.dp))
                             }
                             Spacer(Modifier.width(10.dp))
                             Column {
                                 Text(
-                                    text = "TAKASAY TUNNEL",
+                                    text = "TAKASAY X",
                                     color = PureWhite,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 1.6.sp
                                 )
                                 Text(
-                                    text = "v1.4.0 · Liquid Glass VPN",
+                                    text = "v1.6.0",
                                     color = SilverMuted,
                                     fontSize = 10.sp
                                 )
@@ -822,38 +842,7 @@ private fun HomeScreen(
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace
             )
-            val ctxBg = LocalContext.current
-            val pmBg = remember(ctxBg) { ctxBg.getSystemService(PowerManager::class.java) }
-            var bgAllowed by remember {
-                mutableStateOf(pmBg?.isIgnoringBatteryOptimizations(ctxBg.packageName) ?: false)
-            }
-            LaunchedEffect(isConnected, isConnecting) {
-                bgAllowed = pmBg?.isIgnoringBatteryOptimizations(ctxBg.packageName) ?: false
-            }
-            Spacer(Modifier.height(12.dp))
-            Box(
-                modifier = Modifier
-                    .liquidGlassPill()
-                    .clickable {
-                        val pkg = ctxBg.packageName
-                        val reqIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                            data = Uri.parse("package:$pkg")
-                        }
-                        runCatching { ctxBg.startActivity(reqIntent) }.onFailure {
-                            runCatching {
-                                ctxBg.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                            }
-                        }
-                    }
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = if (bgAllowed) "Latar Belakang: Diizinkan" else "Izinkan Berjalan di Latar Belakang",
-                    color = if (bgAllowed) SilverMuted else PureWhite,
-                    fontSize = 11.sp,
-                    fontWeight = if (bgAllowed) FontWeight.Normal else FontWeight.SemiBold
-                )
-            }
+
         }
 
         Column(
@@ -943,9 +932,9 @@ private fun HomeScreen(
                 Spacer(Modifier.height(6.dp))
                 recentLogs.forEach { line ->
                     Text(
-                        text = line,
-                        color = SilverMuted,
+                        text = colorizeLogLine(line),
                         fontSize = 11.sp,
+                        lineHeight = 15.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

@@ -54,7 +54,7 @@ class TakasayVpnService : VpnService() {
         instance = this
 
         val builder = Builder()
-            .setSession("Takasay Tunnel")
+            .setSession("Takasay X")
             .setMtu(HevConfigWriter.TUN_MTU)
             .addAddress(HevConfigWriter.TUN_IPV4, 30)
             .addRoute("0.0.0.0", 0)
@@ -175,7 +175,7 @@ class TakasayVpnService : VpnService() {
         }
 
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Takasay Tunnel")
+            .setContentTitle("Takasay X")
             .setContentText(boldStatus)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentIntent(openPending)
@@ -199,7 +199,7 @@ class TakasayVpnService : VpnService() {
             val nm = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Takasay Tunnel VPN",
+                "Takasay X",
                 NotificationManager.IMPORTANCE_LOW
             )
             nm?.createNotificationChannel(channel)
