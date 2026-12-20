@@ -4,6 +4,8 @@ import android.content.Context
 import com.takasay.tunnel.model.SshMode
 import com.takasay.tunnel.model.TunnelProfile
 import com.takasay.tunnel.model.TunnelProtocol
+import com.takasay.tunnel.model.TunnelSecurity
+import com.takasay.tunnel.model.V2RayTransport
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,7 +41,12 @@ class ProfileStore(context: Context) {
                             useTls = obj.optBoolean("useTls", false),
                             sshMode = mode,
                             udpEnabled = obj.optBoolean("udpEnabled", true),
-                            udpgwPort = obj.optInt("udpgwPort", 7300)
+                            udpgwPort = obj.optInt("udpgwPort", 7300),
+                            wsPath = obj.optString("wsPath", "/"),
+                            transport = runCatching { V2RayTransport.valueOf(obj.optString("transport", V2RayTransport.RAW.name)) }.getOrDefault(V2RayTransport.RAW),
+                            security = runCatching { TunnelSecurity.valueOf(obj.optString("security", TunnelSecurity.NONE.name)) }.getOrDefault(TunnelSecurity.NONE),
+                            dnsServer = obj.optString("dnsServer", ""),
+                            pubKey = obj.optString("pubKey", "")
                         )
                     )
                 }
@@ -68,6 +75,11 @@ class ProfileStore(context: Context) {
                 .put("sshMode", p.sshMode.name)
                 .put("udpEnabled", p.udpEnabled)
                 .put("udpgwPort", p.udpgwPort)
+                .put("wsPath", p.wsPath)
+                .put("transport", p.transport.name)
+                .put("security", p.security.name)
+                .put("dnsServer", p.dnsServer)
+                .put("pubKey", p.pubKey)
             array.put(obj)
         }
         prefs.edit().putString(KEY_PROFILES, array.toString()).apply()

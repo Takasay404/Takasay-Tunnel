@@ -12,6 +12,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.Base64
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -53,6 +54,25 @@ class TakasaySocketFactory(
                 sendPayloadAndPeek(tls, host, port)
                 tls
             }
+
+            SshMode.WS -> {
+                val wsHost = profile.sni.ifBlank { host }
+                val path = normalizePath(profile.wsPath)
+                onLog("Socket mode: SSH+WS -> $host:$port (path: $path)")
+                val raw = openProtectedSocket(host, port)
+                sendWebSocketUpgrade(raw, wsHost, path)
+                raw
+            }
+
+            SshMode.WSS -> {
+                val sniHost = profile.sni.ifBlank { host }
+                val path = normalizePath(profile.wsPath)
+                onLog("Socket mode: SSH+WSS -> $host:$port (SNI: $sniHost, path: $path)")
+                val raw = openProtectedSocket(host, port)
+                val tls = wrapTlsWithSni(raw, sniHost, port)
+                sendWebSocketUpgrade(tls, sniHost, path)
+                tls
+            }
         }
     }
 
@@ -85,6 +105,31 @@ class TakasaySocketFactory(
         return ssl
     }
 
+    private fun normalizePath(rawPath: String): String {
+        val clean = rawPath.trim()
+        if (clean.isEmpty()) return "/"
+        return if (clean.startsWith('/')) clean else "/$clean"
+    }
+
+    private fun sendWebSocketUpgrade(socket: Socket, hostHeader: String, path: String) {
+        val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val wsKey = Base64.getEncoder().encodeToString(nonce)
+        val req = buildString {
+            append("GET $path HTTP/1.1\r\n")
+            append("Host: $hostHeader\r\n")
+            append("Upgrade: websocket\r\n")
+            append("Connection: Upgrade\r\n")
+            append("Sec-WebSocket-Key: $wsKey\r\n")
+            append("Sec-WebSocket-Version: 13\r\n")
+            append("\r\n")
+        }
+        val out = socket.getOutputStream()
+        out.write(req.toByteArray(Charsets.ISO_8859_1))
+        out.flush()
+        onLog("WebSocket upgrade handshake sent ($path)")
+        peekHttpResponse(socket)
+    }
+
     private fun sendPayloadAndPeek(socket: Socket, targetHost: String, targetPort: Int) {
         val segments = PayloadEngine.renderSegments(profile.payload, targetHost, targetPort)
         val out = socket.getOutputStream()
@@ -93,12 +138,21 @@ class TakasaySocketFactory(
             out.flush()
             onLog("Payload segment #${idx + 1} sent (${seg.length} bytes)")
         }
-        socket.soTimeout = 5000
+        peekHttpResponse(socket)
+    }
+
+    private fun peekHttpResponse(socket: Socket) {
+        socket.soTimeout = READ_TIMEOUT_MS
         try {
             val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
             val statusLine = reader.readLine()
             if (!statusLine.isNullOrBlank()) {
                 onLog("Proxy response: $statusLine")
+            }
+            // Drain remaining HTTP response headers before handing stream to SSH
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
             }
         } catch (_: Exception) {
             onLog("No immediate HTTP status line (continuing SSH stream)")
@@ -120,5 +174,6 @@ class TakasaySocketFactory(
 
     companion object {
         private const val CONNECT_TIMEOUT_MS = 12000
+        private const val READ_TIMEOUT_MS = 10000
     }
 }

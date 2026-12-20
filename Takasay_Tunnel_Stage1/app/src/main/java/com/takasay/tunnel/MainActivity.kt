@@ -96,6 +96,7 @@ import com.takasay.tunnel.model.ConfigParser
 import com.takasay.tunnel.model.SshMode
 import com.takasay.tunnel.model.TunnelProfile
 import com.takasay.tunnel.model.TunnelProtocol
+import com.takasay.tunnel.net.CoreEngineManager
 import com.takasay.tunnel.net.SshTunnelClient
 import com.takasay.tunnel.ui.theme.*
 import com.takasay.tunnel.vpn.TakasayVpnService
@@ -583,9 +584,10 @@ fun TakasayTunnelApp(
                                 disconnectAll()
                             } else if (selectedProfile.protocol == TunnelProtocol.SSH) {
                                 connectWithVpnPermission(selectedProfile)
+                            } else if (CoreEngineManager.isNativeEngineAvailable(selectedProfile.protocol)) {
+                                connectWithVpnPermission(selectedProfile)
                             } else {
-                                isConnected = true
-                                appendLog("UI preview active for ${selectedProfile.protocol.label} (${selectedProfile.server}:${selectedProfile.port}). sing-box core planned for Stage 4.")
+                                appendLog(CoreEngineManager.missingCoreMessage(selectedProfile))
                             }
                         },
                         onOpenProfiles = { activeTab = Tab.PROFILES },
@@ -1235,6 +1237,7 @@ private fun ImportConfigDialog(
     var proxy by remember(editingProfile) { mutableStateOf(editingProfile?.proxy ?: "") }
     var payload by remember(editingProfile) { mutableStateOf(editingProfile?.payload ?: "") }
     var sshMode by remember(editingProfile) { mutableStateOf(editingProfile?.sshMode ?: SshMode.DIRECT_SNI) }
+    var wsPath by remember(editingProfile) { mutableStateOf(editingProfile?.wsPath ?: "/") }
     var udpEnabled by remember(editingProfile) { mutableStateOf(editingProfile?.udpEnabled ?: true) }
     var udpgwPort by remember(editingProfile) { mutableStateOf(editingProfile?.udpgwPort?.toString() ?: "7300") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -1278,7 +1281,7 @@ private fun ImportConfigDialog(
                         onValueChange = { rawText = it; errorMsg = null },
                         placeholder = {
                             Text(
-                                "host:port@user:pass, ssh://, vless://, vmess://, trojan://, ss://, atau JSON...",
+                                "host:port@user:pass, ssh://, vless://, vmess://, trojan://, ss://, hy2://, wg://, udp://, dnstt://, psiphon://, .ovpn, atau JSON...",
                                 color = SilverSubtle,
                                 fontSize = 12.sp
                             )
@@ -1338,9 +1341,13 @@ private fun ImportConfigDialog(
                         modifier = Modifier.fillMaxWidth(),
                         colors = fieldColors
                     )
-                    if (sshMode == SshMode.DIRECT_SNI || sshMode == SshMode.PROXY_SNI) {
+                    if (sshMode == SshMode.DIRECT_SNI || sshMode == SshMode.PROXY_SNI || sshMode == SshMode.WSS) {
                         Spacer(Modifier.height(6.dp))
                         OutlinedTextField(value = sni, onValueChange = { sni = it }, label = { Text("SNI (kosong = pakai host)") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                    }
+                    if (sshMode == SshMode.WS || sshMode == SshMode.WSS) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(value = wsPath, onValueChange = { wsPath = it }, label = { Text("WebSocket Path (default /)") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
                     }
                     if (sshMode == SshMode.PROXY || sshMode == SshMode.PROXY_SNI) {
                         Spacer(Modifier.height(6.dp))
@@ -1403,10 +1410,11 @@ private fun ImportConfigDialog(
                                     sni = sni.trim(),
                                     proxy = proxy.trim(),
                                     payload = payload.trim(),
-                                    useTls = sshMode == SshMode.DIRECT_SNI || sshMode == SshMode.PROXY_SNI,
+                                    useTls = sshMode == SshMode.DIRECT_SNI || sshMode == SshMode.PROXY_SNI || sshMode == SshMode.WSS,
                                     sshMode = sshMode,
                                     udpEnabled = udpEnabled,
-                                    udpgwPort = udpgwPort.toIntOrNull()?.coerceIn(1, 65535) ?: 7300
+                                    udpgwPort = udpgwPort.toIntOrNull()?.coerceIn(1, 65535) ?: 7300,
+                                    wsPath = wsPath.trim().ifBlank { "/" }
                                 )
                             )
                         }
